@@ -78,7 +78,7 @@ jobs:
           build_date=$(date -u +%Y%m%d)
           tag="${RELEASE_TAG_INPUT}"
           [ -n "$tag" ] || tag="v${build_date}-pre"
-          if ! printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'; then
+          if ! grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$' <<< "$tag"; then
             echo "ERROR: invalid release_tag '${tag}'" >&2
             exit 1
           fi
@@ -95,10 +95,10 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             ca-certificates curl xz-utils zstd e2fsprogs gawk libcap2-bin coreutils
           command -v gh >/dev/null 2>&1 || { echo "ERROR: gh CLI not available on runner" >&2; exit 1; }
-          mkfs.ext4 -V 2>&1 | head -1 || true
-          xz --version | head -1
+          mkfs.ext4 -V 2>&1 | sed -n '1p' || true
+          xz --version | sed -n '1p'
           zstd --version
-          gh --version | head -1
+          gh --version | sed -n '1p'
 
       - name: Download GNOME rootfs
         run: |
@@ -150,7 +150,8 @@ jobs:
                    cmdline.txt release.txt linux-modules.tar.gz SHA256SUMS; do
             [ -f "work/bundle/${f}" ] || { echo "ERROR: work/bundle/${f} missing from boot bundle" >&2; exit 1; }
           done
-          tar -tzf work/bundle/linux-modules.tar.gz | grep -Eq 'modules\.dep$' || {
+          tar -tzf work/bundle/linux-modules.tar.gz > "$RUNNER_TEMP/linux-modules.list"
+          grep -Eq 'modules\.dep$' "$RUNNER_TEMP/linux-modules.list" || {
             echo "ERROR: work/bundle/linux-modules.tar.gz has no modules.dep" >&2
             exit 1
           }
@@ -169,7 +170,7 @@ jobs:
             --ignore-zeros -xpf - -C work/gnome
           if [ ! -f work/gnome/etc/fstab ]; then
             echo "ERROR: work/gnome/etc/fstab missing after extraction; unexpected rootfs layout:" >&2
-            sudo ls -la work/gnome | head -40 >&2
+            sudo ls -la work/gnome | sed -n '1,40p' >&2
             exit 1
           fi
           sudo rm -f "dl/${GNOME_ASSET}"

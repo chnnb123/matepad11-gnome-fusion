@@ -81,8 +81,10 @@ fi
 echo "==> [1/6] Installing kernel modules $NEW_KVER"
 mkdir -p "$G/usr/lib/modules"
 TAR_OPTS=(--no-same-owner)
-if tar --version 2>/dev/null | grep -qi 'GNU tar' \
-  && tar --help 2>/dev/null | grep -q -- '--xattrs'; then
+tar_version="$(tar --version 2>/dev/null || true)"
+tar_help="$(tar --help 2>/dev/null || true)"
+if grep -qi 'GNU tar' <<< "$tar_version" \
+  && grep -q -- '--xattrs' <<< "$tar_help"; then
   TAR_OPTS+=(--xattrs --xattrs-include='*')
 fi
 tar -xzf "$BUNDLE_DIR/linux-modules.tar.gz" -C "$G/usr/lib/modules" "${TAR_OPTS[@]}"
