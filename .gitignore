@@ -1,0 +1,16 @@
+# Build inputs and intermediates (large binaries, never commit)
+work/
+dl/
+
+# Image artifacts
+*.img
+*.img.xz
+!*.img.size
+!*.img.xz.sha256
+
+# Other large/derived binary artifacts
+*.itb
+*.tar
+*.tar.gz
+*.tar.xz
+*.zst
