@@ -1,0 +1,88 @@
+# MatePad 11 (DBY-W09) GNOME Fusion Image
+
+> ⚠️ **未实机验证 / NOT TESTED ON REAL HARDWARE**
+>
+> 本镜像于 2026-12-19 在云端构建，**尚未在真机刷过**。能否开机进 GNOME、触摸/手写笔/WiFi/音频/休眠是否正常，全部未验证。刷机有风险，请先读完本文的风险与回退部分，并确保你有救砖手段（如 9008 工程线）再尝试。
+>
+> This image was built in the cloud on 2026-12-19 and has **never been flashed to a real device**. Boot, touch, pen, WiFi, audio and sleep are all unverified. Flash at your own risk.
+
+## 这是什么
+
+华为 MatePad 11 2021（DBY-W09，骁龙 865）的融合 Linux 镜像：
+
+- **底座**：[lreykawn](https://github.com/lreykawn/dby-w09-releases) 的 Ubuntu 24.04 GNOME rootfs（`ubuntu-24.04-gnome-dby-clean-v25`，release 2026-12-05）
+- **内核与引导**：[svesnav](https://github.com/svesnav/kubuntu-dby-w09) 的内核 7.0.14-dby-w09 与 boot 切换引导（改写 boot/ramdisk/dtbo 三分区切换系统，**不动 recovery 和 misc**，回鸿蒙写回原厂分区）
+- 扔掉了 lreykawn 的 U-Boot + misc 引导，保留其 GNOME 桌面与服务栈
+
+一句话：lreykawn 的新 GNOME 系统 + svesnav 的安全引导方式，用 svesnav 安装器就能刷。
+
+## 下载
+
+镜像本体在 [Releases](../../releases) 里：
+
+| 文件 | 说明 |
+|---|---|
+| `matepad11-gnome-fusion-20261219.img.xz` | 融合镜像（约 1.6 GB），svesnav 安装器可刷的本地镜像格式 |
+| `matepad11-gnome-fusion-20261219.img.xz.sha256` | sha256 校验：`432c4e6d28717b224aae7abe627c436b2fd0a9d37bb8b1d8d82d1330bf413eac` |
+| `matepad11-gnome-fusion-20261219.img.size` | 未压缩 img 字节数（9566334976，安装器进度用） |
+
+## 刷机方法（boot 切换版）
+
+前提：平板已 root（APatch / Magisk / KernelSU），TF 卡 ≥32 GB（会被整卡擦除），M-Pencil 先在鸿蒙里配对一次。
+
+1. 鸿蒙里装 [svesnav 安装器 APK](https://github.com/svesnav/dby-w09-installer)，给 root 权限。
+2. 填账号 / 密码 / 语言 / 时区，swap 建议 4 GB，**autologin 建议关**（见下方已知问题）。
+3. Install Linux → 选本地镜像 `matepad11-gnome-fusion-20261219.img.xz` → Erase card and install。
+   - 卡插平板时鸿蒙弹窗让格式化 / 设为内部存储：**不要点**，也不要往卡里放文件。
+4. Boot Linux → 重启进 GNOME。笔：取下磁吸再贴回，自动配对。
+5. 回鸿蒙：GNOME 里运行「Restart to HarmonyOS」。
+
+## 回退
+
+- 任何问题：用同一安装器刷回官方 Kubuntu 镜像，或直接拔卡。
+- 鸿蒙分区与数据全程不动（仅 boot/ramdisk/dtbo 被改写，且可写回原厂）。
+- 最坏情况用 9008 工程线救砖。
+
+## 已知问题与未验证项
+
+1. **未实机验证**（见顶部警告）。
+2. **内核降版**：rootfs 原配 7.2.10 内核，融合版换成与 boot bundle 配对的 7.0.14；依赖新内核接口的服务（原厂 THP 触摸栈、摄像头 rebind、充电限制等）可能部分失效。触摸走 svesnav 的 linux70-touch 路线（binderfs + aptouch_daemon），笔压感走 BLE。
+3. **GDM 自动登录**：svesnav 安装器写的 autologin 是 SDDM 配置，GNOME/GDM 不认。预期开机停在 GDM 登录界面手动登录（有屏幕键盘），所以安装时建议关 autologin。
+4. **1080p 硬解**：所选内核未含 SM8250 Venus 的 MMCX 电源域补丁，预期 720p 硬解、1080p 软解。
+5. **快充**：无 SCP 驱动，PD 5V/3A 约 15W。
+6. 镜像内含 rootfs 预置的 docker / containerd / sshd 等服务，按需禁用。
+7. 构建环境所有权/xattr 处理：354 个非 root 文件所有权已用 debugfs 修正；capability xattr 未逐一核对，个别工具（如 ping）可能缺权限。
+
+## 构建复现
+
+融合改动脚本见 [`build-fusion.sh`](build-fusion.sh)，要点：
+
+1. 换内核模块：删 rootfs 的 `usr/lib/modules/7.2.10-dby-w09`，解入 svesnav boot bundle 的 7.0.14 模块。
+2. 注入 boot bundle 到 `usr/lib/matepad/linux-boot/`（Image.gz / dtb / dtbo / ramdisk-payload / cmdline / release + SHA256SUMS 自检）。
+3. 从 svesnav Kubuntu 镜像移植 boot-switch（`matepad-boot-harmonyos` helper + desktop + polkit），GUI 启动器重写为 zenity 版（GNOME 无 kdialog）。
+4. 禁用 Snowpath 账号首启（`dby-firstboot`），账号由 svesnav 安装器创建。
+5. 删除 U-Boot FIT 残留（根目录 `*.itb`），fstab 加 `noatime`。
+6. 打包 ext4：卷标 `LINUX70ROOT`，`mkfs.ext4 -O ^orphan_file,^metadata_csum_seed`（鸿蒙 4.19 内核要能挂载，不可省），内容 + 2 GiB 设备文件预留，xz 压缩。
+
+来源包版本与校验：
+
+| 来源 | 版本 | sha256 |
+|---|---|---|
+| lreykawn GNOME 系统包 | `ubuntu-24.04-gnome-dby-clean-v25.tar.zst`（release 2026-12-05） | `d1e5569dbd733e61a68fc6e3577d8da340ae9c3f30521015defdd2fa3513a05e`（上游未公布，下载后自算） |
+| svesnav Kubuntu 镜像 | `v2026.11.01-1` | `62b3d9b0178d15351b82495f55fb6e31cd3c1e98349ce0336c693a2e33b7f8e7`（与上游一致） |
+| svesnav boot bundle | `linux-boot-7.0.14-dby-w09.tar` | `00d6916d4303e63f6bfedfddb4b1891b2b40b84eac379aebe5167b4021d8f453`（与上游一致） |
+
+## 致谢与许可证
+
+本项目是两个上游项目的融合打包，功劳归上游作者：
+
+- [svesnav](https://github.com/svesnav)：linux-dby-w09 内核、kubuntu-dby-w09 镜像、dby-w09-installer 安装器
+- [lreykawn](https://github.com/lreykawn)：Ubuntu 24.04 GNOME rootfs 与 dby-w09-services 服务栈
+
+镜像内含的软件遵循各自许可证（内核与多数组件为 GPL）。本仓库不含任何华为固件文件——设备文件由安装器在刷机时从平板本机拷贝。
+
+## 后续计划
+
+- 实机验证后修复：GDM 自动登录、触摸/笔、休眠耗电、WiFi/蓝牙地址注入
+- 跟进含 MMCX 补丁的内核，解决 1080p 硬解
+- U-Boot 图形启动菜单版（单独实验，先备份 recovery/misc）
