@@ -169,6 +169,12 @@ jobs:
           sudo rm -f "dl/${GNOME_ASSET}"
           sudo du -sh work/gnome
           df -h
+          # Non-blocking: confirm whether the GNOME rootfs ships zenity.
+          if [ -e work/gnome/usr/bin/zenity ]; then
+            echo "INFO: work/gnome/usr/bin/zenity present"
+          else
+            echo "WARN: zenity not preinstalled in GNOME rootfs" >&2
+          fi
 
       - name: Build fusion rootfs
         run: |

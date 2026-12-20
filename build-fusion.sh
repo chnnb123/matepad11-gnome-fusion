@@ -11,8 +11,13 @@ BUNDLE_DIR="${BUNDLE_DIR:-work/bundle}"
 KUBUNTU_IMG="${KUBUNTU_IMG:-dl/kubuntu.img}"
 NEW_KVER="${NEW_KVER:-7.0.14-dby-w09}"
 
-# Upstream svesnav Kubuntu image v2026.11.01-1 (hash from README.md).
-KUBUNTU_IMG_SHA256="${KUBUNTU_IMG_SHA256:-62b3d9b0178d15351b82495f55fb6e31cd3c1e98349ce0336c693a2e33b7f8e7}"
+# Upstream svesnav Kubuntu image v2026.11.01-1:
+# 62b3d9b0178d15351b82495f55fb6e31cd3c1e98349ce0336c693a2e33b7f8e7 is the sha256
+# of the concatenated compressed parts (kubuntu-dby-w09-20261101.img.xz), NOT of
+# the decompressed raw ext4 image dl/kubuntu.img, so leave the sha256 unset by
+# default. The decompressed raw image has a known exact size instead.
+KUBUNTU_IMG_SHA256="${KUBUNTU_IMG_SHA256:-}"
+KUBUNTU_IMG_SIZE="${KUBUNTU_IMG_SIZE:-10284109824}"
 # Set SKIP_UPSTREAM_SHA256=1 only for local/custom test images.
 SKIP_UPSTREAM_SHA256="${SKIP_UPSTREAM_SHA256:-0}"
 
@@ -32,7 +37,7 @@ die() {
 # ---------------------------------------------------------------------------
 # Preflight checks: required tools and workspace state (fail before modifying)
 # ---------------------------------------------------------------------------
-for tool in tar grep sha256sum awk sed debugfs cp rm mv mkdir chmod touch ln readlink wc cat ls; do
+for tool in tar grep sha256sum awk sed debugfs cp rm mv mkdir chmod touch ln readlink wc cat ls stat; do
   command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
 done
 
@@ -47,14 +52,23 @@ for f in "${BOOT_FILES[@]}"; do
 done
 
 if [ "$SKIP_UPSTREAM_SHA256" = "1" ]; then
-  echo "WARN: SKIP_UPSTREAM_SHA256=1, skipping sha256 verification of $KUBUNTU_IMG"
+  echo "WARN: SKIP_UPSTREAM_SHA256=1, skipping size/sha256 verification of $KUBUNTU_IMG"
 else
-  actual_kubuntu_sha256="$(sha256sum "$KUBUNTU_IMG" | awk '{print tolower($1)}')"
-  expected_kubuntu_sha256="$(printf '%s' "$KUBUNTU_IMG_SHA256" | awk '{print tolower($0)}')"
-  if [ "$actual_kubuntu_sha256" != "$expected_kubuntu_sha256" ]; then
-    die "sha256 mismatch for $KUBUNTU_IMG: expected $expected_kubuntu_sha256, got $actual_kubuntu_sha256 (set SKIP_UPSTREAM_SHA256=1 to skip for custom images)"
+  if [ -n "$KUBUNTU_IMG_SIZE" ]; then
+    actual_kubuntu_size="$(stat -c %s "$KUBUNTU_IMG")"
+    if [ "$actual_kubuntu_size" != "$KUBUNTU_IMG_SIZE" ]; then
+      die "size mismatch for $KUBUNTU_IMG: expected $KUBUNTU_IMG_SIZE bytes, got $actual_kubuntu_size (set SKIP_UPSTREAM_SHA256=1 to skip for custom images)"
+    fi
+    echo "OK: verified size of $KUBUNTU_IMG ($actual_kubuntu_size bytes)"
   fi
-  echo "OK: verified sha256 of $KUBUNTU_IMG"
+  if [ -n "$KUBUNTU_IMG_SHA256" ]; then
+    actual_kubuntu_sha256="$(sha256sum "$KUBUNTU_IMG" | awk '{print tolower($1)}')"
+    expected_kubuntu_sha256="$(printf '%s' "$KUBUNTU_IMG_SHA256" | awk '{print tolower($0)}')"
+    if [ "$actual_kubuntu_sha256" != "$expected_kubuntu_sha256" ]; then
+      die "sha256 mismatch for $KUBUNTU_IMG: expected $expected_kubuntu_sha256, got $actual_kubuntu_sha256 (set SKIP_UPSTREAM_SHA256=1 to skip for custom images)"
+    fi
+    echo "OK: verified sha256 of $KUBUNTU_IMG"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
