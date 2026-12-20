@@ -18,7 +18,7 @@
 
 ## 下载
 
-镜像本体在 [Releases](../../releases) 里：
+镜像本体在 [Releases](https://github.com/chnnb123/matepad11-gnome-fusion/releases) 里：
 
 | 文件 | 说明 |
 |---|---|
@@ -35,13 +35,27 @@
 3. Install Linux → 选本地镜像 `matepad11-gnome-fusion-20261219.img.xz` → Erase card and install。
    - 卡插平板时鸿蒙弹窗让格式化 / 设为内部存储：**不要点**，也不要往卡里放文件。
 4. Boot Linux → 重启进 GNOME。笔：取下磁吸再贴回，自动配对。
-5. 回鸿蒙：GNOME 里运行「Restart to HarmonyOS」。
+5. 回鸿蒙：GNOME 里运行「Restart to HarmonyOS」；若桌面图标异常或点击无反应，可在终端执行 `sudo /usr/local/bin/matepad-boot-harmonyos`（或 `sudo matepad-boot-harmonyos`，取决于 `PATH` 中是否包含 `/usr/local/bin`）切回鸿蒙。
 
 ## 回退
 
-- 任何问题：用同一安装器刷回官方 Kubuntu 镜像，或直接拔卡。
-- 鸿蒙分区与数据全程不动（仅 boot/ramdisk/dtbo 被改写，且可写回原厂）。
-- 最坏情况用 9008 工程线救砖。
+鸿蒙分区与数据全程不动（仅 boot/ramdisk/dtbo 被改写，且可写回原厂）。按当前系统状态分两种场景处理：
+
+### 场景 ①：还能进入 GNOME / Linux
+
+- **图形界面**：点击桌面上的「Restart to HarmonyOS」图标，按提示授权/输入密码，设备重启回鸿蒙。
+- **命令行保底**：若图标异常、被误删或点击没反应，打开终端运行
+  `sudo /usr/local/bin/matepad-boot-harmonyos`
+  或直接
+  `sudo matepad-boot-harmonyos`
+  输入登录密码后重启回鸿蒙。该 helper 会把原厂 boot/ramdisk/dtbo 写回，不改 recovery 和 misc。
+
+### 场景 ②：进不了 Linux（或需要刷回官方系统）
+
+- **拔卡救急**：直接拔出 microSD 卡再重启，先绕过卡上的 Linux rootfs 排查（该场景未实机验证）；卡上的 rootfs 不会被破坏，可重新插卡继续排查。
+- **刷回官方 Kubuntu 镜像**：用同一 svesnav 安装器刷回官方 Kubuntu 镜像（或你此前备份的原厂 boot/ramdisk/dtbo）即可恢复 Linux 引导。
+- **刷机前务必确认备份**：当前版本尚未实机验证，动手前请先确认原厂 boot/ramdisk/dtbo 的备份来源与保存位置（由 svesnav 安装器/备份流程生成，或另存一份可回写的副本）；若引导刷坏且无法进系统，用同一安装器或原厂备份恢复。
+- **最坏情况**：用 9008 工程线救砖。
 
 ## 已知问题与未验证项
 
@@ -55,14 +69,49 @@
 
 ## 构建复现
 
-融合改动脚本见 [`build-fusion.sh`](build-fusion.sh)，要点：
+构建分为两个阶段：**阶段一（rootfs 融合准备）**由仓库内的 [`build-fusion.sh`](build-fusion.sh) 完成，对 `work/gnome/` 就地修改；**阶段二（ext4 打包与发布元数据）**不属于 `build-fusion.sh`，需要在 rootfs 融合完成后另行执行。
 
-1. 换内核模块：删 rootfs 的 `usr/lib/modules/7.2.10-dby-w09`，解入 svesnav boot bundle 的 7.0.14 模块。
-2. 注入 boot bundle 到 `usr/lib/matepad/linux-boot/`（Image.gz / dtb / dtbo / ramdisk-payload / cmdline / release + SHA256SUMS 自检）。
-3. 从 svesnav Kubuntu 镜像移植 boot-switch（`matepad-boot-harmonyos` helper + desktop + polkit），GUI 启动器重写为 zenity 版（GNOME 无 kdialog）。
-4. 禁用 Snowpath 账号首启（`dby-firstboot`），账号由 svesnav 安装器创建。
-5. 删除 U-Boot FIT 残留（根目录 `*.itb`），fstab 加 `noatime`。
-6. 打包 ext4：卷标 `LINUX70ROOT`，`mkfs.ext4 -O ^orphan_file,^metadata_csum_seed`（鸿蒙 4.19 内核要能挂载，不可省），内容 + 2 GiB 设备文件预留，xz 压缩。
+### 构建环境与前置准备
+
+在 Linux 上构建（推荐 `git clone` 后直接构建）。**不要直接从 Windows 拷贝脚本**：工作区若带 CRLF 换行，`bash` 会因 `\r` 报错，可用 `.gitattributes` 的 `eol=lf` 或 `dos2unix build-fusion.sh` 确保 LF。
+
+需要的工具：
+
+- 阶段一（`build-fusion.sh`）：`bash`、GNU `tar`、`e2fsprogs`（提供 `debugfs`）、`sha256sum`（coreutils）、`sed`；目标 GNOME rootfs 内需含 `zenity`（回鸿蒙 GUI 启动器依赖）。
+- 阶段二（打包）：`e2fsprogs`（`mkfs.ext4`、`debugfs`、`tune2fs` 等）、`xz`、`awk`、`sha256sum`，以及 root 权限（或 `fakeroot` 处理文件所有权）。
+
+脚本通过相对路径读取以下目录结构，运行前需准备好：
+
+```
+.
+├── build-fusion.sh
+├── work/
+│   ├── gnome/          # 解压后的 lreykawn GNOME rootfs，脚本会就地修改
+│   └── bundle/         # svesnav boot bundle 及 linux-modules.tar.gz
+└── dl/
+    └── kubuntu.img     # svesnav Kubuntu 镜像，用 debugfs 从中提取 boot-switch 文件
+```
+
+其中 `work/bundle/` 需包含 `Image.gz`、`sm8250-huawei-dby-w09.dtb`、`dtbo.img`、`ramdisk-payload.img`、`cmdline.txt`、`release.txt`、`SHA256SUMS`，以及 `linux-modules.tar.gz`。`linux-modules.tar.gz` 来源于上游 svesnav 内核/boot 发布包（与 boot bundle 同批发布），本仓库不内置也不另行发布其哈希，请按 svesnav 上游发布页提供的 sha256 校验后再使用。
+
+### 阶段一：rootfs 融合准备（`build-fusion.sh`）
+
+脚本要点：
+
+1. **换内核模块并安全清理旧模块**：删除 rootfs 的 `usr/lib/modules/7.2.10-dby-w09`，再从 `work/bundle/linux-modules.tar.gz` 解入与 boot bundle 配对的 7.0.14 模块（解包时尽量保留原所有权，失败则回退普通解包）。这是离线目录替换，**不调用 `dpkg`/`apt`，也不改写 rootfs 内的 ARM64 dpkg 状态库**，因此 dpkg 记录中可能仍保留旧内核包的登记信息。
+2. **注入 boot bundle**：把 `Image.gz`、`sm8250-huawei-dby-w09.dtb`、`dtbo.img`、`ramdisk-payload.img`、`cmdline.txt`、`release.txt` 复制到 `usr/lib/matepad/linux-boot/`，从 bundle 的 `SHA256SUMS` 中筛出这些文件的校验行写入同目录，并用 `sha256sum -c` 自检。
+3. **移植回鸿蒙引导切换**：用 `debugfs` 从 `dl/kubuntu.img` 提取 `/usr/local/bin/matepad-boot-harmonyos`、`matepad-boot-harmonyos-gui`、desktop 启动项与 polkit 策略到 rootfs，并给 helper 加执行权限。GNOME 没有 `kdialog`，GUI 启动器采用 `zenity` 版，不再依赖 KDE 组件。
+4. **禁用 Snowpath 账号首启（`dby-firstboot.service`）**：通过 systemd 禁用/屏蔽（mask）该服务（当前脚本移除 `multi-user.target.wants` 下的启用软链，等效于不再随多用户目标拉起；如需彻底屏蔽可将其 mask 到 `/dev/null`），并创建 `/etc/dby/account.done` 标记文件，告知首启逻辑账号已由 svesnav 安装器创建、无需再运行首次初始化。账号由 svesnav 安装器创建。
+5. **清理 U-Boot 残留并优化挂载**：删除根目录 `dby-w09-kubuntu*.itb`；给 fstab 的 `LABEL=LINUX70ROOT / ext4 defaults` 追加 `,noatime`，已带 `noatime` 时不会重复改写（幂等）。
+6. 脚本最后输出 `FUSION_ROOTFS_READY` 表示 rootfs 侧准备完成。
+
+### 阶段二：ext4 打包与发布元数据（不属于 `build-fusion.sh`）
+
+阶段一完成后另行打包发布：
+
+- 用 `mkfs.ext4 -O ^orphan_file,^metadata_csum_seed` 制作 ext4 镜像，卷标 `LINUX70ROOT`（鸿蒙 4.19 内核要能挂载，这两个特性不可省）。
+- 离线修正非 root 文件所有权（本次构建用 `debugfs` 修正了 354 个文件），并补齐镜像末尾 2 GiB 预留，供安装器刷机时把设备文件写入。
+- 用 `xz` 压缩为 `matepad11-gnome-fusion-20261219.img.xz`，并生成 `.img.size`（未压缩字节数）与 `.img.xz.sha256` 校验文件。
 
 来源包版本与校验：
 
