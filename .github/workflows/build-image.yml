@@ -1,0 +1,252 @@
+name: Build GNOME fusion image
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (leave empty to auto-generate vYYYYMMDD-pre)"
+        required: false
+        type: string
+        default: ""
+      publish_prerelease:
+        description: "Publish the built image as a Pre-release (false = upload metadata/log artifact only)"
+        required: true
+        type: boolean
+        default: true
+      xz_level:
+        description: "xz compression level (0-9, default 6)"
+        required: true
+        type: string
+        default: "6"
+
+permissions:
+  contents: write
+
+jobs:
+  build-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      # Upstream pins verified via GitHub Releases API (2026-12-20).
+      GNOME_REPO: lreykawn/dby-w09-releases
+      GNOME_TAG: "2026-12-05"
+      GNOME_ASSET: ubuntu-24.04-gnome-dby-clean-v25.tar.zst
+      GNOME_SHA256: d1e5569dbd733e61a68fc6e3577d8da340ae9c3f30521015defdd2fa3513a05e
+
+      KUBUNTU_REPO: svesnav/kubuntu-dby-w09
+      KUBUNTU_TAG: v2026.11.01-1
+      KUBUNTU_PART00: kubuntu-dby-w09-20261101.img.xz.part00
+      KUBUNTU_PART01: kubuntu-dby-w09-20261101.img.xz.part01
+      KUBUNTU_SHA256: 62b3d9b0178d15351b82495f55fb6e31cd3c1e98349ce0336c693a2e33b7f8e7
+      KUBUNTU_IMG_SIZE: "10284109824"
+
+      KERNEL_REPO: svesnav/linux-dby-w09
+      KERNEL_TAG: v7.0.14-7
+      BOOT_ASSET: linux-boot-7.0.14-dby-w09.tar
+      BOOT_SHA256: 00d6916d4303e63f6bfedfddb4b1891b2b40b84eac379aebe5167b4021d8f453
+
+      PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
+      XZ_LEVEL: ${{ inputs.xz_level }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift \
+            /usr/local/.ghcup /usr/share/chromium /usr/local/share/chromium
+          sudo apt-get clean
+          df -h
+
+      - name: Validate inputs and resolve tag
+        env:
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          case "${XZ_LEVEL}" in
+            [0-9]) ;;
+            *) echo "ERROR: xz_level must be a single digit 0-9, got '${XZ_LEVEL}'" >&2; exit 1 ;;
+          esac
+          build_date=$(date -u +%Y%m%d)
+          tag="${RELEASE_TAG_INPUT}"
+          [ -n "$tag" ] || tag="v${build_date}-pre"
+          if ! printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'; then
+            echo "ERROR: invalid release_tag '${tag}'" >&2
+            exit 1
+          fi
+          prefix="matepad11-gnome-fusion-${build_date}"
+          {
+            echo "TAG=${tag}"
+            echo "PREFIX=${prefix}"
+          } >> "$GITHUB_ENV"
+          echo "tag=${tag} prefix=${prefix} xz_level=${XZ_LEVEL} publish_prerelease=${PUBLISH_PRERELEASE}"
+
+      - name: Install required tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            ca-certificates curl xz-utils zstd e2fsprogs gawk libcap2-bin coreutils
+          command -v gh >/dev/null 2>&1 || { echo "ERROR: gh CLI not available on runner" >&2; exit 1; }
+          mkfs.ext4 -V 2>&1 | head -1 || true
+          xz --version | head -1
+          zstd --version
+          gh --version | head -1
+
+      - name: Download GNOME rootfs
+        run: |
+          mkdir -p dl work/bundle
+          url="https://github.com/${GNOME_REPO}/releases/download/${GNOME_TAG}/${GNOME_ASSET}"
+          echo "downloading ${url}"
+          curl -fSL --retry 5 --retry-delay 5 --retry-all-errors \
+            -o "dl/${GNOME_ASSET}" "$url"
+          echo "${GNOME_SHA256}  dl/${GNOME_ASSET}" | sha256sum -c -
+          ls -lh "dl/${GNOME_ASSET}"
+
+      - name: Download and reassemble Kubuntu image
+        run: |
+          mkdir -p dl
+          base="https://github.com/${KUBUNTU_REPO}/releases/download/${KUBUNTU_TAG}"
+          for part in "${KUBUNTU_PART00}" "${KUBUNTU_PART01}"; do
+            echo "downloading ${base}/${part}"
+            curl -fSL --retry 5 --retry-delay 5 --retry-all-errors \
+              -o "dl/${part}" "${base}/${part}"
+          done
+          cat "dl/${KUBUNTU_PART00}" "dl/${KUBUNTU_PART01}" > dl/kubuntu.img.xz
+          rm -f "dl/${KUBUNTU_PART00}" "dl/${KUBUNTU_PART01}"
+          echo "${KUBUNTU_SHA256}  dl/kubuntu.img.xz" | sha256sum -c -
+          echo "decompressing dl/kubuntu.img.xz -> dl/kubuntu.img"
+          xz -dc dl/kubuntu.img.xz > dl/kubuntu.img
+          rm -f dl/kubuntu.img.xz
+          actual_size=$(stat -c %s dl/kubuntu.img)
+          [ "$actual_size" = "${KUBUNTU_IMG_SIZE}" ] || {
+            echo "ERROR: dl/kubuntu.img is ${actual_size} bytes, expected ${KUBUNTU_IMG_SIZE}" >&2
+            exit 1
+          }
+          ls -lh dl/kubuntu.img
+          df -h
+
+      - name: Download svesnav boot bundle
+        run: |
+          mkdir -p dl work/bundle
+          url="https://github.com/${KERNEL_REPO}/releases/download/${KERNEL_TAG}/${BOOT_ASSET}"
+          echo "downloading ${url}"
+          curl -fSL --retry 5 --retry-delay 5 --retry-all-errors \
+            -o "dl/${BOOT_ASSET}" "$url"
+          echo "${BOOT_SHA256}  dl/${BOOT_ASSET}" | sha256sum -c -
+          rm -rf work/bundle
+          mkdir -p work/bundle
+          tar -C work/bundle --strip-components=1 -xf "dl/${BOOT_ASSET}"
+          rm -f "dl/${BOOT_ASSET}"
+          (cd work/bundle && sha256sum -c SHA256SUMS)
+          for f in Image.gz sm8250-huawei-dby-w09.dtb dtbo.img ramdisk-payload.img \
+                   cmdline.txt release.txt linux-modules.tar.gz SHA256SUMS; do
+            [ -f "work/bundle/${f}" ] || { echo "ERROR: work/bundle/${f} missing from boot bundle" >&2; exit 1; }
+          done
+          tar -tzf work/bundle/linux-modules.tar.gz | grep -Eq 'modules\.dep$' || {
+            echo "ERROR: work/bundle/linux-modules.tar.gz has no modules.dep" >&2
+            exit 1
+          }
+          ls -lh work/bundle
+
+      - name: Unpack GNOME rootfs into work/gnome
+        run: |
+          sudo rm -rf work/gnome
+          sudo mkdir -p work/gnome
+          # Upstream is a zstd-compressed tar rooted at the filesystem root
+          # (snowpath unpacks it straight onto a mounted partition). Preserve
+          # numeric owners, permissions and xattrs.
+          zstd -tq "dl/${GNOME_ASSET}"
+          zstd -dcq "dl/${GNOME_ASSET}" | sudo tar \
+            --numeric-owner --same-owner --xattrs --xattrs-include='*' \
+            --ignore-zeros -xpf - -C work/gnome
+          if [ ! -f work/gnome/etc/fstab ]; then
+            echo "ERROR: work/gnome/etc/fstab missing after extraction; unexpected rootfs layout:" >&2
+            sudo ls -la work/gnome | head -40 >&2
+            exit 1
+          fi
+          sudo rm -f "dl/${GNOME_ASSET}"
+          sudo du -sh work/gnome
+          df -h
+
+      - name: Build fusion rootfs
+        run: |
+          sudo bash ./build-fusion.sh 2>&1 | tee "$RUNNER_TEMP/build-fusion.log"
+          test -f work/gnome/etc/fstab
+          # The Kubuntu image is only read (debugfs dumps) by build-fusion.sh;
+          # drop it before packing to make room for the uncompressed ext4.
+          sudo rm -f dl/kubuntu.img
+          df -h
+
+      - name: Pack image and release trio
+        run: |
+          sudo env G=work/gnome OUT=out PREFIX="${PREFIX}" \
+            HEADROOM_MIB=2048 XZ_LEVEL="${XZ_LEVEL}" \
+            bash ./pack-image.sh 2>&1 | tee "$RUNNER_TEMP/pack-image.log"
+          ls -l out/
+          echo "uncompressed size: $(cat "out/${PREFIX}.img.size") bytes"
+          cat "out/${PREFIX}.img.xz.sha256"
+          xz_bytes=$(stat -c %s "out/${PREFIX}.img.xz")
+          echo "compressed size: ${xz_bytes} bytes"
+          if [ "${xz_bytes}" -ge $((2 * 1024 * 1024 * 1024)) ]; then
+            echo "ERROR: ${PREFIX}.img.xz (${xz_bytes} bytes) exceeds GitHub's 2 GiB Release asset limit" >&2
+            exit 1
+          fi
+          (cd out && sha256sum -c "${PREFIX}.img.xz.sha256")
+          df -h
+
+      - name: Generate release notes
+        run: |
+          {
+            echo "# MatePad 11 (DBY-W09) GNOME fusion image - ${PREFIX}"
+            echo
+            echo "> **Untested on real hardware / 未实机验证.** Automatically built by GitHub Actions:"
+            echo "> ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "## Assets"
+            echo
+            echo "| File | Details |"
+            echo "|---|---|"
+            echo "| \`${PREFIX}.img.xz\` | $(stat -c %s "out/${PREFIX}.img.xz") bytes, xz -${XZ_LEVEL} |"
+            echo "| \`${PREFIX}.img.xz.sha256\` | \`$(awk '{print $1}' "out/${PREFIX}.img.xz.sha256")\` |"
+            echo "| \`${PREFIX}.img.size\` | $(cat "out/${PREFIX}.img.size") bytes uncompressed ext4 (label LINUX70ROOT) |"
+            echo
+            echo "## Upstream sources"
+            echo
+            echo "| Source | Version | sha256 |"
+            echo "|---|---|---|"
+            echo "| lreykawn GNOME rootfs \`${GNOME_ASSET}\` | ${GNOME_TAG} | \`${GNOME_SHA256}\` |"
+            echo "| svesnav Kubuntu image \`${KUBUNTU_PART00}\` + \`${KUBUNTU_PART01}\` | ${KUBUNTU_TAG} | \`${KUBUNTU_SHA256}\` |"
+            echo "| svesnav boot bundle \`${BOOT_ASSET}\` | ${KERNEL_TAG} | \`${BOOT_SHA256}\` |"
+            echo
+            echo "Flash with the svesnav dby-w09-installer (local \`.img.xz\`). See the repository README for risks and rollback."
+          } > "$RUNNER_TEMP/release-notes.md"
+          cat "$RUNNER_TEMP/release-notes.md"
+
+      - name: Publish Pre-release
+        if: env.PUBLISH_PRERELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${TAG}" \
+            "out/${PREFIX}.img.xz" \
+            "out/${PREFIX}.img.xz.sha256" \
+            "out/${PREFIX}.img.size" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "MatePad 11 GNOME fusion ${PREFIX} (pre-release, untested)" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --prerelease
+          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json tagName,isPrerelease,url
+
+      - name: Upload build metadata and logs
+        if: env.PUBLISH_PRERELEASE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-metadata-${{ env.PREFIX }}
+          if-no-files-found: error
+          path: |
+            out/${{ env.PREFIX }}.img.xz.sha256
+            out/${{ env.PREFIX }}.img.size
+            ${{ runner.temp }}/build-fusion.log
+            ${{ runner.temp }}/pack-image.log
