@@ -22,6 +22,12 @@ on:
 permissions:
   contents: write
 
+defaults:
+  run:
+    # Fail the step on any pipeline error (e.g. `script | tee` must not mask
+    # a non-zero exit code from the script) and on unset variables.
+    shell: bash -euo pipefail {0}
+
 jobs:
   build-image:
     runs-on: ubuntu-latest
@@ -179,7 +185,12 @@ jobs:
       - name: Build fusion rootfs
         run: |
           sudo bash ./build-fusion.sh 2>&1 | tee "$RUNNER_TEMP/build-fusion.log"
+          grep -qx 'FUSION_ROOTFS_READY' "$RUNNER_TEMP/build-fusion.log"
           test -f work/gnome/etc/fstab
+          test -f work/gnome/etc/dby/account.done
+          test -L work/gnome/etc/systemd/system/dby-firstboot.service
+          test -x work/gnome/usr/local/sbin/matepad-boot-harmonyos
+          test -x work/gnome/usr/local/bin/matepad-boot-harmonyos-gui
           # The Kubuntu image is only read (debugfs dumps) by build-fusion.sh;
           # drop it before packing to make room for the uncompressed ext4.
           sudo rm -f dl/kubuntu.img
@@ -190,6 +201,7 @@ jobs:
           sudo env G=work/gnome OUT=out PREFIX="${PREFIX}" \
             HEADROOM_MIB=2048 XZ_LEVEL="${XZ_LEVEL}" \
             bash ./pack-image.sh 2>&1 | tee "$RUNNER_TEMP/pack-image.log"
+          grep -qx 'PACK_IMAGE_READY' "$RUNNER_TEMP/pack-image.log"
           ls -l out/
           echo "uncompressed size: $(cat "out/${PREFIX}.img.size") bytes"
           cat "out/${PREFIX}.img.xz.sha256"

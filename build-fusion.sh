@@ -22,11 +22,15 @@ KUBUNTU_IMG_SIZE="${KUBUNTU_IMG_SIZE:-10284109824}"
 SKIP_UPSTREAM_SHA256="${SKIP_UPSTREAM_SHA256:-0}"
 
 BOOT_FILES=(Image.gz sm8250-huawei-dby-w09.dtb dtbo.img ramdisk-payload.img cmdline.txt release.txt)
+# Upstream svesnav Kubuntu helper paths (v2026.11.01-1, packaging/stage-matepad.sh):
+# the root helper lives in /usr/local/sbin (not /usr/local/bin); the polkit policy
+# annotation and the GUI launcher both reference that path.
 BOOT_SWITCH_PATHS=(
-  /usr/local/bin/matepad-boot-harmonyos
+  /usr/local/sbin/matepad-boot-harmonyos
   /usr/local/bin/matepad-boot-harmonyos-gui
   /usr/share/applications/matepad-boot-harmonyos.desktop
   /usr/share/polkit-1/actions/org.matepad.boot-harmonyos.policy
+  /usr/local/share/matepad/boot-linux.sh
 )
 
 die() {
@@ -154,7 +158,14 @@ for p in "${BOOT_SWITCH_PATHS[@]}"; do
   [ -s "$target" ] || die "failed to dump $p from $KUBUNTU_IMG"
 done
 
+POLICY_FILE="$G/usr/share/polkit-1/actions/org.matepad.boot-harmonyos.policy"
 DESKTOP_FILE="$G/usr/share/applications/matepad-boot-harmonyos.desktop"
+grep -q 'org.freedesktop.policykit.exec.path">/usr/local/sbin/matepad-boot-harmonyos<' "$POLICY_FILE" \
+  || die "polkit policy does not reference /usr/local/sbin/matepad-boot-harmonyos"
+grep -qE '^[[:space:]]*Exec=/usr/local/bin/matepad-boot-harmonyos-gui[[:space:]]*$' "$DESKTOP_FILE" \
+  || die "desktop entry does not launch /usr/local/bin/matepad-boot-harmonyos-gui"
+grep -q '/usr/local/share/matepad/boot-linux.sh' "$G/usr/local/sbin/matepad-boot-harmonyos" \
+  || die "harmonyos helper does not reference /usr/local/share/matepad/boot-linux.sh"
 if grep -qE '^[[:space:]]*OnlyShowIn=KDE[[:space:];]*$' "$DESKTOP_FILE"; then
   sed -i -E '/^[[:space:]]*OnlyShowIn=KDE[[:space:];]*$/d' "$DESKTOP_FILE"
   echo "removed OnlyShowIn=KDE from $DESKTOP_FILE"
@@ -167,11 +178,11 @@ cat > "$GUI_BIN" <<'GUI_EOF'
 set -u
 
 if ! command -v zenity >/dev/null 2>&1; then
-  echo "ERROR: zenity is not installed; install zenity or run /usr/local/bin/matepad-boot-harmonyos directly." >&2
+  echo "ERROR: zenity is not installed; install zenity or run /usr/local/sbin/matepad-boot-harmonyos directly." >&2
   exit 1
 fi
 if ! command -v pkexec >/dev/null 2>&1; then
-  echo "ERROR: pkexec is not installed; install polkit or run /usr/local/bin/matepad-boot-harmonyos as root." >&2
+  echo "ERROR: pkexec is not installed; install polkit or run /usr/local/sbin/matepad-boot-harmonyos as root." >&2
   exit 1
 fi
 
@@ -183,10 +194,11 @@ if ! zenity --question \
   exit 0
 fi
 
-exec pkexec /usr/local/bin/matepad-boot-harmonyos
+exec pkexec /usr/local/sbin/matepad-boot-harmonyos
 GUI_EOF
 
-chmod +x "$G/usr/local/bin/matepad-boot-harmonyos" "$GUI_BIN"
+chmod +x "$G/usr/local/sbin/matepad-boot-harmonyos" "$GUI_BIN"
+chmod 644 "$G/usr/local/share/matepad/boot-linux.sh"
 
 # ---------------------------------------------------------------------------
 # 4. disable Snowpath misc-account firstboot (svesnav installer creates user)

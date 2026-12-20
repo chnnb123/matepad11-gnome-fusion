@@ -35,7 +35,7 @@
 3. Install Linux → 选本地镜像 `matepad11-gnome-fusion-20261219.img.xz` → Erase card and install。
    - 卡插平板时鸿蒙弹窗让格式化 / 设为内部存储：**不要点**，也不要往卡里放文件。
 4. Boot Linux → 重启进 GNOME。笔：取下磁吸再贴回，自动配对。
-5. 回鸿蒙：GNOME 里运行「Restart to HarmonyOS」；若桌面图标异常或点击无反应，可在终端执行 `sudo /usr/local/bin/matepad-boot-harmonyos`（或 `sudo matepad-boot-harmonyos`，取决于 `PATH` 中是否包含 `/usr/local/bin`）切回鸿蒙。
+5. 回鸿蒙：GNOME 里运行「Restart to HarmonyOS」；若桌面图标异常或点击无反应，可在终端执行 `sudo /usr/local/sbin/matepad-boot-harmonyos`（或 `sudo matepad-boot-harmonyos`，`sudo` 的 `secure_path` 通常包含 `/usr/local/sbin`）切回鸿蒙。
 
 ## 回退
 
@@ -45,7 +45,7 @@
 
 - **图形界面**：点击桌面上的「Restart to HarmonyOS」图标，按提示授权/输入密码，设备重启回鸿蒙。
 - **命令行保底**：若图标异常、被误删或点击没反应，打开终端运行
-  `sudo /usr/local/bin/matepad-boot-harmonyos`
+  `sudo /usr/local/sbin/matepad-boot-harmonyos`
   或直接
   `sudo matepad-boot-harmonyos`
   输入登录密码后重启回鸿蒙。该 helper 会把原厂 boot/ramdisk/dtbo 写回，不改 recovery 和 misc。
@@ -100,7 +100,7 @@
 
 1. **换内核模块并安全清理旧模块**：删除 rootfs 的 `usr/lib/modules/7.2.10-dby-w09`，再从 `work/bundle/linux-modules.tar.gz` 解入与 boot bundle 配对的 7.0.14 模块（解包时尽量保留原所有权，失败则回退普通解包）。这是离线目录替换，**不调用 `dpkg`/`apt`，也不改写 rootfs 内的 ARM64 dpkg 状态库**，因此 dpkg 记录中可能仍保留旧内核包的登记信息。
 2. **注入 boot bundle**：把 `Image.gz`、`sm8250-huawei-dby-w09.dtb`、`dtbo.img`、`ramdisk-payload.img`、`cmdline.txt`、`release.txt` 复制到 `usr/lib/matepad/linux-boot/`，从 bundle 的 `SHA256SUMS` 中筛出这些文件的校验行写入同目录，并用 `sha256sum -c` 自检。
-3. **移植回鸿蒙引导切换**：用 `debugfs` 从 `dl/kubuntu.img` 提取 `/usr/local/bin/matepad-boot-harmonyos`、`matepad-boot-harmonyos-gui`、desktop 启动项与 polkit 策略到 rootfs，并给 helper 加执行权限。GNOME 没有 `kdialog`，GUI 启动器采用 `zenity` 版，不再依赖 KDE 组件。
+3. **移植回鸿蒙引导切换**：用 `debugfs` 从 `dl/kubuntu.img` 提取上游 `v2026.11.01-1` 实际安装的 `/usr/local/sbin/matepad-boot-harmonyos`（root helper，位于 `sbin` 而非 `bin`，polkit 策略的 `exec.path` 也指向它）、`/usr/local/bin/matepad-boot-harmonyos-gui`、desktop 启动项、polkit 策略以及 helper 切回鸿蒙时复制到 `/cache/linux70/` 的 `/usr/local/share/matepad/boot-linux.sh` 到 rootfs，并给 helper 与 GUI 启动器加执行权限。GNOME 没有 `kdialog`，GUI 启动器改为调用 `zenity` 并经 `pkexec /usr/local/sbin/matepad-boot-harmonyos` 提权，不再依赖 KDE 组件。
 4. **禁用 Snowpath 账号首启（`dby-firstboot.service`）**：通过 systemd 禁用/屏蔽（mask）该服务（当前脚本移除 `multi-user.target.wants` 下的启用软链，等效于不再随多用户目标拉起；如需彻底屏蔽可将其 mask 到 `/dev/null`），并创建 `/etc/dby/account.done` 标记文件，告知首启逻辑账号已由 svesnav 安装器创建、无需再运行首次初始化。账号由 svesnav 安装器创建。
 5. **清理 U-Boot 残留并优化挂载**：删除根目录 `dby-w09-kubuntu*.itb`；给 fstab 的 `LABEL=LINUX70ROOT / ext4 defaults` 追加 `,noatime`，已带 `noatime` 时不会重复改写（幂等）。
 6. 脚本最后输出 `FUSION_ROOTFS_READY` 表示 rootfs 侧准备完成。
