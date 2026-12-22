@@ -35,18 +35,19 @@ build() {
     cp "$root/configs/dby-w09.config" "$obj/.config"
     local mk=(make -C "$src" O="$obj" ARCH=arm CROSS_COMPILE="$cross")
     "${mk[@]}" olddefconfig
-    for i in ARM64 LINUX_KERNEL_IMAGE_HEADER BOARD_LATE_INIT CMD_BOOTMENU CMD_RUN HUSH_PARSER CMD_BCB UFS SCSI CMD_EXT4 FS_EXT4 FIT CMD_BOOTM CMD_FASTBOOT USB_FUNCTION_FASTBOOT USB_DWC3_GENERIC BUTTON_KEYBOARD BUTTON_CMD BUTTON_DBY_PMIC_GPIO SYS_I2C_GENI QCOM_GENI VIDEO_SIMPLE VIDEO_COPY VIDEO_DAMAGE VIDEO_BPP32 CONSOLE_TRUETYPE CONSOLE_TRUETYPE_NIMBUS GZIP CRC32 ENV_IS_NOWHERE LMB; do
+    for i in ARM64 LINUX_KERNEL_IMAGE_HEADER BOARD_LATE_INIT CMD_BOOTMENU CMD_RUN HUSH_PARSER CMD_BCB UFS SCSI CMD_EXT4 FS_EXT4 FIT CMD_BOOTM CMD_FASTBOOT USB_FUNCTION_FASTBOOT USB_DWC3_GENERIC BUTTON_KEYBOARD BUTTON_CMD BUTTON_DBY_PMIC_GPIO VIDEO_SIMPLE VIDEO_COPY VIDEO_DAMAGE VIDEO_BPP32 CONSOLE_TRUETYPE CONSOLE_TRUETYPE_NIMBUS GZIP CRC32 ENV_IS_NOWHERE LMB; do
         grep -Fxq "CONFIG_$i=y" "$obj/.config" || { echo "Missing CONFIG_$i"; exit 1; }
     done
-    if grep -E '^CONFIG_(DBY_TWRP|CONSOLE_ROTATION|FASTBOOT_FLASH.*|FASTBOOT_UUU_SUPPORT|FASTBOOT_OEM_.*|FASTBOOT_CMD_OEM_.*|MMC_WRITE|CMD_EXT4_WRITE|CMD_SAVEENV|CMD_ERASEENV)=y$' "$obj/.config"; then
+    if grep -E '^CONFIG_(DBY_TWRP|CONSOLE_ROTATION|FASTBOOT_FLASH.*|FASTBOOT_UUU_SUPPORT|FASTBOOT_OEM_.*|FASTBOOT_CMD_OEM_.*|MMC_WRITE|CMD_EXT4_WRITE|CMD_SAVEENV|CMD_ERASEENV|QCOM_GENI|SYS_I2C_GENI|DM_I2C)=y$' "$obj/.config"; then
         echo "Unexpected configuration" >&2
         exit 1
     fi
+    grep -Fxq 'CONFIG_SYS_MALLOC_F_LEN=0x8000' "$obj/.config"
     grep -Fxq 'CONFIG_ENV_SOURCE_FILE="dby-w09"' "$obj/.config"
     grep -Fxq 'CONFIG_BOOTCOMMAND="run menucmd"' "$obj/.config"
     "${mk[@]}" -j"${JOBS:-4}"
     "${cross}nm" --defined-only "$obj/u-boot" > "$obj/symbols"
-    for i in dby_b1_pick dby_rt8555_backlight_init misc_bcb_arm misc_block_gate misc_scsi_gate misc_transport_gate video_sync do_run do_bootmenu; do
+    for i in dby_b1_pick dby_stage_mark dby_rt8555_backlight_init misc_bcb_arm misc_block_gate misc_scsi_gate misc_transport_gate video_sync do_run do_bootmenu; do
         grep -Eq "[[:space:]]$i$" "$obj/symbols" || { echo "Missing symbol $i"; exit 1; }
     done
     python3 - "$obj/u-boot.bin" <<'PY'

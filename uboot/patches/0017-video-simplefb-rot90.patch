@@ -1,6 +1,6 @@
 --- a/drivers/video/simplefb.c
 +++ b/drivers/video/simplefb.c
-@@ -8,9 +8,28 @@
+@@ -8,9 +8,51 @@
  #include <fdt_support.h>
  #include <log.h>
  #include <video.h>
@@ -13,23 +13,46 @@
 +#include <linux/string.h>
 +
 +/*
-+ * DBY-W09 90-degree output rotation.
++ * DBY-W09 90-degree output rotation and early-stage physical FB beacon.
 + *
 + * The panel is a 1600x2560 portrait scanout, while the menu is drawn on a
 + * 2560x1600 logical canvas.  With CONFIG_VIDEO_COPY the uclass keeps the
 + * drawing buffer in plat->base (logical canvas) and a hardware copy in
 + * plat->copy_base; video_sync() copies/rotates logical pixels into the
-+ * physical buffer.  Set DBY_ROT_OUT_FORCE to 90 or 270 to override the DTS
-+ * "rot-out" property for bringing up a different rotation direction; 0 uses
-+ * the DTS value.  Both directions are implemented in video-uclass.c.
++ * physical buffer.  If rotation cannot be activated, fall back to unrotated
++ * portrait scanout instead of rejecting the framebuffer.
 + */
 +#ifndef DBY_ROT_OUT_FORCE
 +#define DBY_ROT_OUT_FORCE 0
 +#endif
++
++static phys_addr_t dby_phys_fb;
++static u32 dby_phys_stride;
++
++void dby_stage_mark(u32 argb)
++{
++	ulong start, stop;
++	u32 rows = 32;
++	u32 cols, r, c;
++
++	if (!dby_phys_fb || !dby_phys_stride)
++		return;
++	cols = dby_phys_stride / sizeof(u32);
++	for (r = 0; r < rows; r++) {
++		u32 *row = (u32 *)((u8 *)(ulong)dby_phys_fb +
++				   (ulong)r * dby_phys_stride);
++		for (c = 0; c < cols; c++)
++			row[c] = argb;
++	}
++	start = (ulong)dby_phys_fb;
++	stop = ALIGN(start + (ulong)rows * dby_phys_stride, 64);
++	if (!CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
++		flush_dcache_range(start, stop);
++}
  
  static int simple_video_probe(struct udevice *dev)
  {
-@@ -18,10 +37,12 @@
+@@ -18,10 +60,12 @@
  	struct video_priv *uc_priv = dev_get_uclass_priv(dev);
  	ofnode node = dev_ofnode(dev);
  	const char *format;
@@ -39,12 +62,12 @@
  	fdt_size_t size;
 -	u32 width, height, stride, rot;
 +	u32 width, height, stride = 0, rot = 0, rot_out = 0;
-+	u64 phys_bytes = 0;
++	u64 phys_bytes = 0, clear_bytes;
 +	bool rotated = false;
  	struct ofnode_phandle_args args;
  
  	ret = dev_read_phandle_with_args(dev, "memory-region", NULL, 0, 0, &args);
-@@ -38,22 +59,6 @@
+@@ -38,22 +82,6 @@
  	debug("%s: base=%llx, size=%llu\n",
  	      __func__, (unsigned long long)base, (unsigned long long)size);
  
@@ -67,7 +90,7 @@
  	debug("%s: Query resolution...\n", __func__);
  
  	ret = ofnode_read_u32(node, "width", &width);
-@@ -62,19 +67,9 @@
+@@ -62,19 +90,9 @@
  		log_err("%s: invalid width or height: %d\n", __func__, ret);
  		return ret ?: -EINVAL;
  	}
@@ -88,7 +111,7 @@
  	if (!format) {
  		log_err("%s: please add required property \"format\"\n", __func__);
  		return -EINVAL;
-@@ -99,6 +94,87 @@
+@@ -99,6 +117,99 @@
  		return -EINVAL;
  	}
  
@@ -102,13 +125,13 @@
 +	rot_out = DBY_ROT_OUT_FORCE;
 +#endif
 +
-+	if (rot_out != 90 || rot || width != 1600 || height != 2560 ||
-+	    stride != 6400 || base != 0x9c000000ULL || size != 0x2300000 ||
-+	    uc_priv->bpix != VIDEO_BPP32 || !IS_ENABLED(CONFIG_VIDEO_COPY))
-+		return -EINVAL;
 +	bpp = VNBYTES(uc_priv->bpix);
++	if (!stride)
++		stride = width * bpp;
++	phys_bytes = (u64)stride * height;
++
 +	if (IS_ENABLED(CONFIG_VIDEO_COPY) && uc_priv->bpix == VIDEO_BPP32 &&
-+	    stride && (rot_out == 90 || rot_out == 270)) {
++	    !rot && stride && (rot_out == 90 || rot_out == 270)) {
 +		u64 window_start = base;
 +		u64 window_end = base + size;
 +		u32 lw = height;	/* logical width  = physical height = 2560 */
@@ -116,7 +139,6 @@
 +		u64 log_bytes = (u64)lw * lh * bpp;
 +		u64 canvas;
 +
-+		phys_bytes = (u64)stride * height;
 +		/* Place the logical canvas in the second half of the reserved
 +		 * window, 1 MiB aligned, never overlapping the physical fb and
 +		 * never allocated from the heap.
@@ -137,14 +159,22 @@
 +			uc_priv->ysize = lh;
 +			uc_priv->line_length = lw * bpp;
 +		} else {
-+			log_warning("simplefb: window 0x%llx+0x%llx too small for rotated canvas; rejecting framebuffer\n",
++			log_warning("simplefb: window 0x%llx+0x%llx too small for rotated canvas; falling back to portrait\n",
 +				    (unsigned long long)window_start,
 +				    (unsigned long long)size);
 +		}
 +	}
 +
-+	if (!rotated)
-+		return -ERANGE;
++	if (!rotated) {
++		plat->base = base;
++		plat->size = size;
++		plat->copy_base = 0;
++		plat->copy_rot = 0;
++		plat->copy_stride = 0;
++		uc_priv->xsize = width;
++		uc_priv->ysize = height;
++		uc_priv->line_length = stride;
++	}
 +
 +	debug("%s: %dx%d stride %d format %s rotated=%d (%u)\n", __func__,
 +	      uc_priv->xsize, uc_priv->ysize, uc_priv->line_length, format,
@@ -160,18 +190,23 @@
 +
 +	video_set_flush_dcache(dev, true);
 +
++	/* Clear the physical scanout buffer immediately so the previous logo
++	 * never survives; also zero the logical canvas when rotated.
++	 */
++	clear_bytes = min_t(u64, phys_bytes, size);
++	memset((void *)(ulong)base, 0, clear_bytes);
++	if (!CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
++		flush_dcache_range((ulong)base,
++				   ALIGN((ulong)base + (ulong)clear_bytes, 64));
 +	if (rotated) {
-+		/* The panel is already scanning this buffer: clear the whole
-+		 * physical framebuffer and flush dcache so no previous image
-+		 * survives under the new logical canvas.
-+		 */
-+		ulong start = (ulong)base;
-+		ulong stop = ALIGN(start + (ulong)phys_bytes, 64);
-+
-+		memset((void *)base, 0, phys_bytes);
++		memset((void *)(ulong)plat->base, 0, plat->size);
 +		if (!CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
-+			flush_dcache_range(start, stop);
++			flush_dcache_range((ulong)plat->base,
++					   ALIGN((ulong)plat->base + (ulong)plat->size, 64));
 +	}
++	dby_phys_fb = base;
++	dby_phys_stride = stride;
++	dby_stage_mark(0xff0033cc);	/* Stage A: simple_video_probe done */
 +
  	return 0;
  }
@@ -275,9 +310,18 @@
  
  	if (priv->damage.xend && priv->damage.yend) {
  		int lstart = priv->damage.xstart * VNBYTES(priv->bpix);
+@@ -718,6 +798,8 @@
+ 		debug("%s: Cannot probe console driver\n", __func__);
+ 		return ret;
+ 	}
++
++	dby_stage_mark(0xff00cccc);	/* Stage B: vidconsole_tt probed */
+ 
+ 	if (CONFIG_IS_ENABLED(VIDEO_LOGO) &&
+ 	    !CONFIG_IS_ENABLED(SPLASH_SCREEN) && !plat->hide_logo) {
 --- a/include/video.h
 +++ b/include/video.h
-@@ -37,6 +37,15 @@
+@@ -37,8 +37,19 @@
  	ulong copy_base;
  	ulong copy_size;
  	bool hide_logo;
@@ -292,4 +336,8 @@
 +	u32 copy_stride;
  };
  
++void dby_stage_mark(u32 argb);
++
  enum video_polarity {
+ 	VIDEO_ACTIVE_HIGH,	/* Pins are active high */
+ 	VIDEO_ACTIVE_LOW,	/* Pins are active low */

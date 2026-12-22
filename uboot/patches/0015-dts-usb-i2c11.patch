@@ -8,7 +8,7 @@
  		bootph-all;
  	};
  	xo: xo-clock {
-@@ -170,3 +171,83 @@
+@@ -170,3 +171,84 @@
  		};
  	};
  };
@@ -36,7 +36,8 @@
 +			clock-names = "m-ahb", "s-ahb";
 +			clocks = <&gcc GCC_QUPV3_WRAP_1_M_AHB_CLK>,
 +				 <&gcc GCC_QUPV3_WRAP_1_S_AHB_CLK>;
-+			status = "okay";
++			/* Disabled in B1-v2 baseline until hardened GENI/I2C11 bring-up. */
++			status = "disabled";
 +
 +			i2c11: i2c@a8c000 {
 +				compatible = "qcom,geni-i2c";
@@ -45,7 +46,7 @@
 +				clocks = <&gcc GCC_QUPV3_WRAP1_S3_CLK>;
 +				#address-cells = <1>;
 +				#size-cells = <0>;
-+				status = "okay";
++				status = "disabled";
 +			};
 +		};
 +

@@ -60,12 +60,20 @@
  #include <bootstd.h>
  #include <cli.h>
  #include <command.h>
-+#include <console.h>
 +#include <linux/delay.h>
++#include <video.h>
  #include <console.h>
  #include <env.h>
  #include <fdtdec.h>
-@@ -83,7 +85,12 @@
+@@ -63,6 +65,7 @@
+ 			efi_launch_capsules();
+ 	}
+ 
++	dby_stage_mark(0xff00cc44);	/* Stage D: main_loop / button_cmd */
+ 	process_button_cmds();
+ 
+ 	s = bootdelay_process();
+@@ -83,7 +86,12 @@
  		panic("Failed to boot");
  	}
  
@@ -102,9 +110,9 @@
  int dby_boot_misc_status(void)
 --- /dev/null
 +++ b/cmd/dby-b1.c
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,309 @@
 +// SPDX-License-Identifier: GPL-2.0+
-+/* Fixed DBY-W09 menu. All SD reads are bounded, even if the file changes. */
++/* Fixed DBY-W09 menu. All SD reads are bounded and power rails come up first. */
 +#include <cli.h>
 +#include <command.h>
 +#include <console.h>
@@ -115,6 +123,7 @@
 +#include <image.h>
 +#include <malloc.h>
 +#include <menu.h>
++#include <power/regulator.h>
 +#include <time.h>
 +#include <video.h>
 +#include <video_console.h>
@@ -130,13 +139,45 @@
 +#define W 2560
 +#define H 1600
 +
++static bool sd_powered;
++
++static int dby_sd_power_rail(const char *name)
++{
++	struct udevice *dev;
++	int ret = regulator_get_by_devname(name, &dev);
++
++	if (ret)
++		return ret;
++	ret = regulator_set_value(dev, 2960000);
++	if (ret)
++		return ret;
++	return regulator_set_enable(dev, true);
++}
++
++static int dby_sd_power_init(void)
++{
++	if (sd_powered)
++		return 0;
++	if (dby_sd_power_rail("ldoc9") || dby_sd_power_rail("ldoc6"))
++		return -EIO;
++	mdelay(5);
++	sd_powered = true;
++	return 0;
++}
++
 +static int read_sd(const char *path, ulong addr, ulong limit, ulong *size)
 +{
 +	loff_t len, got = 0;
 +
++	if (dby_sd_power_init())
++		return -ENODEV;
++	if (fs_set_blk_dev("mmc", "0:1", FS_TYPE_EXT))
++		return -ENODEV;
++	if (fs_size(path, &len))
++		return -ENOENT;
++	if (len <= 0 || len > limit)
++		return -EFBIG;
 +	if (fs_set_blk_dev("mmc", "0:1", FS_TYPE_EXT) ||
-+	    fs_size(path, &len) || len <= 0 || len > limit ||
-+	    fs_set_blk_dev("mmc", "0:1", FS_TYPE_EXT) ||
 +	    fs_read(path, addr, 0, len, &got) || got != len)
 +		return -EIO;
 +	*size = got;
@@ -148,7 +189,7 @@
 +	ulong size;
 +	const void *fit = (const void *)DBY_FIT;
 +
-+	if (argc != 2 || !dby_fit_ok ||
++	if (argc != 2 || !dby_fit_ok || dby_sd_power_init() ||
 +	    read_sd(argv[1], DBY_FIT, DBY_BG - DBY_FIT, &size) ||
 +	    size < sizeof(struct fdt_header) || fdt_check_header(fit) ||
 +	    fdt_totalsize(fit) > size || fit_check_format(fit, size)) {
@@ -186,11 +227,15 @@
 +	ulong n, out;
 +	u8 *bmp = (u8 *)DBY_BG, *gz;
 +	bool ok = false;
++	int ret;
 +
 +	if (!dby_bg_ok)
 +		return NULL;
-+	if (!read_sd("/uboot-bg.bmp", DBY_BG, BMP_BYTES, &n) && bmp_ok(bmp, n))
++	ret = read_sd("/uboot-bg.bmp", DBY_BG, BMP_BYTES, &n);
++	if (!ret && bmp_ok(bmp, n))
 +		return bmp + 54;
++	if (ret == -ENODEV)
++		return NULL;
 +	/* malloc is separate from the reserved FIT, BMP and scanout windows. */
 +	gz = memalign(ARCH_DMA_MINALIGN, SZ_16M);
 +	if (!gz)
@@ -231,16 +276,25 @@
 +	return vidconsole_put_string(p->vc, s);
 +}
 +
-+static void wallpaper(struct panel *p)
++static int draw_chrome(struct panel *p)
++{
++	p->v->colour_fg = 0xffffff;
++	p->v->colour_bg = 0;
++	rect(p, 144, 200, 1328, 1192, 0xff24263d);
++	if (text_at(p, 208, 253, 72, "MatePad 11") ||
++	    text_at(p, 212, 1298, 38, "Volume +/-    Select        Power    Confirm"))
++		return -EIO;
++	return 0;
++}
++
++static bool try_wallpaper(struct panel *p)
 +{
 +	const u8 *bits = load_bg();
 +	u32 *dst = p->v->fb;
 +	int x, y;
 +
-+	if (!bits) {
-+		rect(p, 0, 0, W, H, 0xffcbd4e0);
-+		return;
-+	}
++	if (!bits)
++		return false;
 +	for (y = H - 1; y >= 0; y--) {
 +		const u8 *s = bits + y * W * 3;
 +
@@ -248,6 +302,7 @@
 +			*dst++ = 0xff000000U | (s[2] << 16) | (s[1] << 8) | s[0];
 +	}
 +	video_damage(p->vc->parent, 0, 0, W, H);
++	return true;
 +}
 +
 +static int paint(struct panel *p, struct bootmenu_data *menu, int left, bool rows)
@@ -312,13 +367,17 @@
 +	if (ret != -ENOSYS)
 +		goto out;
 +	ret = -EIO;
-+	wallpaper(&p);
-+	p.v->colour_fg = 0xffffff;
-+	p.v->colour_bg = 0;
-+	rect(&p, 144, 200, 1328, 1192, 0xff24263d);
-+	if (text_at(&p, 208, 253, 72, "MatePad 11") ||
-+	    text_at(&p, 212, 1298, 38, "Volume +/-    Select        Power    Confirm"))
++	/* Paint cold-mist fallback + complete 6-item menu & sync BEFORE any SD I/O. */
++	rect(&p, 0, 0, W, H, 0xffcbd4e0);
++	if (draw_chrome(&p) || paint(&p, menu, menu->delay, true))
 +		goto out;
++	last = menu->delay;
++	old = menu->active;
++	/* Now try optional SD wallpaper; if loaded, repaint chrome + menu on top. */
++	if (try_wallpaper(&p)) {
++		if (draw_chrome(&p) || paint(&p, menu, menu->delay, true))
++			goto out;
++	}
 +	cli_ch_init(&cch);
 +	start = get_timer(0);
 +	for (;;) {
@@ -381,17 +440,18 @@
 +#endif
 --- a/arch/arm/mach-snapdragon/board.c
 +++ b/arch/arm/mach-snapdragon/board.c
-@@ -524,6 +524,9 @@
+@@ -524,6 +524,10 @@
  phys_addr_t dby_kernel_buffer;
  phys_addr_t dby_kernel_comp_buffer;
  phys_addr_t dby_initrd_buffer, dby_fdt_buffer;
 +#include <dby-b1.h>
++#include <video.h>
 +bool dby_fit_ok, dby_bg_ok;
 +ulong dby_fastbuf;
  extern int dby_rt8555_backlight_init(void);
  int board_late_init(void)
  {
-@@ -531,6 +534,14 @@
+@@ -531,6 +535,14 @@
  	phys_addr_t addr;
  	struct fdt_header *fdt_blob = (struct fdt_header *)gd->fdt_blob;
  
@@ -406,7 +466,7 @@
  	/* We need to be fairly conservative here as we support boards with just 1G of TOTAL RAM */
  	status |= !lmb_alloc(SZ_128M, &addr) ?
  		env_set_hex("loadaddr", addr) : 1;
-@@ -553,15 +564,15 @@
+@@ -553,15 +565,15 @@
  		env_set_hex("pxefile_addr_r", addr) : 1;
  
  	if (IS_ENABLED(CONFIG_FASTBOOT)) {
@@ -431,7 +491,7 @@
  	}
  
  	fdt_status |= !lmb_alloc(SZ_2M, &addr) ?
-@@ -581,7 +592,7 @@
+@@ -581,18 +593,19 @@
  		log_warning("%s: Failed to reserve memory for copying FDT\n",
  			    __func__);
  	else
@@ -440,6 +500,18 @@
  		       fdt32_to_cpu(fdt_blob->totalsize));
  
  	configure_env();
+ 	qcom_late_init();
+ 
+ 	qcom_show_boot_source();
+ 	/* Bypassed in B1-v2 baseline when GENI/I2C11 is disabled; ABL already lights panel. */
+ 	if (IS_ENABLED(CONFIG_DM_I2C) && IS_ENABLED(CONFIG_SYS_I2C_GENI))
+ 		dby_rt8555_backlight_init();
+ 	/* Configure the dfu_string for capsule updates */
+ 	qcom_configure_capsule_updates();
++	dby_stage_mark(0xffffcc00);	/* Stage C: board_late_init done */
+ 
+ 	return 0;
+ }
 --- a/arch/arm/dts/sd-read.dts
 +++ b/arch/arm/dts/sd-read.dts
 @@ -3,7 +3,7 @@
@@ -490,7 +562,7 @@
  		compatible = "qcom,sm8250-ufshc", "qcom,ufshc", "jedec,ufs-2.0";
  		phys = <&ufs_mem_phy>;
  		phy-names = "ufsphy";
-@@ -72,9 +72,12 @@
+@@ -72,9 +72,13 @@
  		#address-cells = <2>;
  		#size-cells = <2>;
  		ranges;
@@ -499,6 +571,7 @@
 -	apps_rsc: rsc {
 +		cont-splash@9c000000 {
 +			reg = <0 0x9c000000 0 0x2300000>;
++			no-map;
 +		};
 +		cmd_db: command-db@80860000 { compatible = "qcom,cmd-db"; no-map; };
 +	};
@@ -506,7 +579,7 @@
  		compatible = "qcom,rpmh-rsc";
  		reg-names = "drv-0", "drv-1", "drv-2";
  		qcom,tcs-offset = <0xd00>;
-@@ -97,7 +100,7 @@
+@@ -97,7 +101,7 @@
  			};
  		};
  	};
@@ -515,7 +588,7 @@
  		compatible = "qcom,sm8250-pinctrl";
  		reg-names = "west", "south", "north";
  		gpio-controller;
-@@ -108,7 +111,7 @@
+@@ -108,7 +112,7 @@
  			data-pins { pins = "sdc2_data"; bias-pull-up; drive-strength = <16>; };
  		};
  	};

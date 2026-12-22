@@ -21,12 +21,13 @@ index 60fecbca..2601696e 100644
  int board_late_init(void)
  {
  	u32 status = 0, fdt_status = 0;
-@@ -587,6 +588,8 @@ int board_late_init(void)
+@@ -587,6 +588,9 @@ int board_late_init(void)
  	qcom_late_init();
  
  	qcom_show_boot_source();
-+	/* Best-effort RT8555 backlight level; I2C errors are logged, never fatal. */
-+	dby_rt8555_backlight_init();
++	/* Bypassed in B1-v2 baseline when GENI/I2C11 is disabled; ABL already lights panel. */
++	if (IS_ENABLED(CONFIG_DM_I2C) && IS_ENABLED(CONFIG_SYS_I2C_GENI))
++		dby_rt8555_backlight_init();
  	/* Configure the dfu_string for capsule updates */
  	qcom_configure_capsule_updates();
  
@@ -35,30 +36,27 @@ new file mode 100644
 index 00000000..321a4d00
 --- /dev/null
 +++ b/arch/arm/mach-snapdragon/dby-rt8555.c
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,121 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * Minimal RT8555 WLED backlight bring-up for MatePad 11 (DBY-W09).
 + *
 + * The ABL/XBL already powers the panel and the RT8555 enable GPIO (GPIO 10)
-+ * is high before U-Boot starts.  This driver only talks to the backlight IC
-+ * on I2C11 (alias i2c11, address 0x31):
-+ *   - read the eleven power-up configuration registers (0x00..0x0e, 0x50);
-+ *   - if they do not match the expected sequence, replay it once;
-+ *   - write the 10-bit level 982 (0x3d6, full brightness for the panel) into
-+ *     registers 0x04 (LSB) / 0x05[1:0] (MSB) and verify by reading back.
-+ *
-+ * Any I2C error is logged and returned to the caller, which ignores it:
-+ * backlight failures must never block or abort the boot.
++ * is high before U-Boot starts.  When DM_I2C + SYS_I2C_GENI are enabled, this
++ * driver talks to the backlight IC on I2C11 (alias i2c11, address 0x31).
++ * In the B1-v2 safe baseline (GENI/I2C disabled), it compiles as a no-op stub.
 + */
 +
 +#define LOG_CATEGORY LOGC_BOARD
 +
++#include <linux/kconfig.h>
++#include <linux/errno.h>
++
++#if IS_ENABLED(CONFIG_DM_I2C) && IS_ENABLED(CONFIG_SYS_I2C_GENI)
 +#include <dm.h>
 +#include <dm/uclass.h>
 +#include <i2c.h>
 +#include <linux/delay.h>
-+#include <linux/errno.h>
 +#include <log.h>
 +
 +#define RT8555_I2C_BUS		11
@@ -154,3 +152,9 @@ index 00000000..321a4d00
 +	log_warning("dby-rt8555: I2C error %d at step %d; continuing boot\n", ret, i);
 +	return ret;
 +}
++#else
++int dby_rt8555_backlight_init(void)
++{
++	return 0;
++}
++#endif
