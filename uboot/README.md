@@ -1,8 +1,10 @@
 # MatePad 11 (DBY-W09) U-Boot 图形引导（个人自用）
 
-> ⚠️ **个人自用 · 未实机验证 / PERSONAL USE ONLY · NOT TESTED ON REAL HARDWARE**
+> **个人自用 · B1-v3 实机启动失败，已回退，请勿刷入。**
 >
-> 本文档及后续合入的 `uboot/` 目录仅用于 **个人自用（Huawei MatePad 11 2021 / DBY-W09，骁龙 865 / SM8250）**。
+> 实机成功的鸣潮双卡版本见 [V9 绘图模块](https://github.com/chnnb123/matepad11-gnome-fusion/blob/main/uboot/v9/README.md)。本页以下内容记录早期 B1 的设计和原测试计划。本分支的 19 个补丁只用于 B1-v3。该版本仍然停在华为标志，未合入主分支。
+>
+> 本文档及 `uboot/` 目录仅用于 **个人自用（Huawei MatePad 11 2021 / DBY-W09，骁龙 865 / SM8250）**。
 > 仓库内容为 **100% 纯开源代码**，基于上游 [U-Boot v2026.10](https://source.denx.de/u-boot/u-boot) 与公开的 [youzjuzi/dby-w09-uboot](https://github.com/youzjuzi/dby-w09-uboot) 补丁基线二次适配：
 > - **绝不包含**任何华为原厂闭源分区镜像段（`recovery.img`、`boot.img`、`dtbo.img`、`misc.img`、`ramdisk`、原厂 `dtb`）；
 > - **绝不包含**任何第三方版权图片或游戏壁纸文件（`.bmp` / `.bmp.gz` / `.png` / `.jpg`）。
@@ -11,12 +13,12 @@
 
 ## 两阶段演进路线（B1 → B2）
 
-### 阶段一：B1（当前主线 · 稳定功能闭环）
+### 阶段一：B1（历史实验 · 已停用）
 
 B1 的目标是在不牺牲安全性和可维护性的前提下，完成横屏图形引导、背光、存储/FIT 校验、BCB 回鸿蒙、Fastboot 救砖与 TF 卡免重刷换图：
 
 - **90° 纯横屏显示（2560×1600）**：在原生 `1600×2560` `simple-framebuffer` 上完成 90° 软件旋转输出（逻辑坐标 `(x, y)` 映射至物理 `(1599 - y, x)`，物理行长 `6400`，逻辑行长 `10240`，不启用 TrueType 位图旋转），32bpp `X8R8G8B8` 像素格式，避免竖屏歪头看菜单。
-- **RT8555 背光驱动**：经 SM8250 GENI I2C11（DM I2C，地址 `0x31`）初始化板载 RT8555 背光芯片，亮度 `982`（寄存器 `0x04` 写 `0xd6`、`0x05` 仅更新低两位为 `3`，出错记录后继续），保证脱离原厂引导后稳定点亮。
+- **背光**　本试验版已停用 GENI / I2C11 和 RT8555 初始化。
 - **受控存储与引导链路（ext4 / FIT / BCB / Fastboot）**：
   - microSD（`mmc 0:1`，ext4 **只读**，`CONFIG_MMC_WRITE` / `CONFIG_CMD_EXT4_WRITE` / `CONFIG_FAT_WRITE` 均关闭）加载 Linux FIT 镜像（`dbyfit` 带 48 MiB 长度上限与 FDT/FIT 头边界校验）；
   - UFS 写操作受板级写门禁（0014）严格限制：独立 4 KiB 对齐缓冲，在 HarmonyOS 路径按需探测 UFS 并扫描 SCSI，仅允许设备 0 / target 0 / LUN 0 / `misc` 分区起始块 `9480` / 长度 `512` 块 / 块长 `4096` B / 单块 FUA 写；仅允许清除已有 `boot-recovery` 或空命令，要求后 `4064` 字节一致并写完回读，保留单次清理门禁；
@@ -57,9 +59,9 @@ B1 的目标是在不牺牲安全性和可维护性的前提下，完成横屏�
 | Fastboot 缓冲 | 动态 LMB 分配 | 2 MiB 对齐、大小 `112 MiB`（`0x7000000`）；若与 `0x98000000–0x9e300000` 相交则禁用 Fastboot 入口 |
 | gzip 临时输入 | `malloc` 16 MiB | 读取 `/uboot-bg.bmp.gz` 时动态申请，解压完成后立即释放 |
 
-### 阶段二：B2（后续计划 · 双系统毛玻璃卡片 GUI）
+### 阶段二：B2（原设计，已停止）
 
-B2 聚焦视觉与交互升级，同时严格复用 B1 已验证的底层驱动、安全门禁与 TF 卡壁纸机制：
+B2 聚焦视觉与交互升级，同时严格复用 B1 计划中的底层驱动、安全门禁与 TF 卡壁纸机制：
 
 - 接入 B1 已预留的弱符号渲染入口 `dby_bootgui(menu, vc)`；
 - 将左侧列表菜单演进为**双系统毛玻璃卡片 GUI**（Ubuntu / HarmonyOS 主视觉卡片 + 底部 Fastboot / A·B 槽 / 重启辅助入口）；
@@ -76,7 +78,7 @@ B2 聚焦视觉与交互升级，同时严格复用 B1 已验证的底层驱动�
 
 [2. 本地 PC（离线合成，绝不入库）]
     u-boot.bin + 本地 backup/recovery.img（原厂备份）
-      ──► 本地打包脚本替换 kernel 载荷 ──► 输出：work/recovery.img（待刷镜像）
+      ──► 本地打包脚本替换 kernel 载荷 ──► 输出：work/recovery.img（历史实验，禁止刷入）
 
 [3. TF 卡（免重刷换图）]
     TF 卡第一分区（ext4）根目录放入 /uboot-bg.bmp（或 /uboot-bg.bmp.gz）
@@ -93,9 +95,9 @@ bash ./uboot/build-uboot.sh <u-boot-v2026.10.tar.gz> <new-work-dir>
 
 构建脚本执行以下强校验（任一项失败即终止）：
 - **上游归档校验**：核对 U-Boot `v2026.10` 官方标签归档 SHA-256（`f943a88389c8fd70a6b0d061a88267465e143c7ca6ea2b75837ab20f5b60c739`）；
-- **逐项零模糊补丁应用**：严格按 `0001`–`0018` 顺序使用 GNU `patch -p1 --batch --forward --fuzz=0` 打入（0001–0013 沿用 `youzjuzi/dby-w09-uboot` 公开基线，0004 恢复 `run` 注册，0014–0018 为 BCB 写门禁 / USB+I2C11 / RT8555 / 90° 旋转 / B1 图形菜单；不可用 `git apply` 代替）；
+- **补丁**　按 0001 至 0019 的顺序应用，最后一项为 GPLL9 增加有界超时。
 - **配置白名单与黑名单校验**：复制 `board/{sd,ufs,framebuffer}-private.dtsi`、`board/partition-private.h`、`board/dby-w09.env`（`CONFIG_SYS_BOARD=""` 时位于上游 `board/`）与 `configs/dby-w09.config`，执行 `olddefconfig` 后断言所有必备 `CONFIG_*=y` 开启且危险开关（`DBY_TWRP`、`CONSOLE_ROTATION`、`FASTBOOT_FLASH*`、`FASTBOOT_UUU_SUPPORT`、`FASTBOOT_OEM_*`、`MMC_WRITE`、`CMD_EXT4_WRITE`、`CMD_SAVEENV`、`CMD_ERASEENV`）全部关闭；
-- **产物符号与二进制标记校验**：`aarch64-linux-gnu-nm` 核验关键符号（`dby_b1_pick`、`dby_rt8555_backlight_init`、`misc_bcb_arm`、`misc_block_gate`、`misc_scsi_gate`、`misc_transport_gate`、`video_sync`、`do_run`、`do_bootmenu`），校验 `u-boot.bin` 的 ARM64 `ARM\x64` 头与 `≤ 16 MiB` 体积、Snowpath 版本/日期正则与 `/dby-w09-kubuntu.itb` 标记、6 项菜单及 3 项物理按键环境变量；
+- **产物符号与二进制标记校验**：`aarch64-linux-gnu-nm` 核验关键符号（`dby_b1_pick`、`dby_stage_mark`、`clk_enable_gpll0`、`misc_bcb_arm`、`misc_block_gate`、`misc_scsi_gate`、`misc_transport_gate`、`video_sync`、`do_run`、`do_bootmenu`），校验 `u-boot.bin` 的 ARM64 `ARM\x64` 头与 `≤ 16 MiB` 体积、Snowpath 版本/日期正则与 `/dby-w09-kubuntu.itb` 标记、6 项菜单及 3 项物理按键环境变量；
 - **纯开源上传白名单**：仅上传 `u-boot.bin`、`.config`、`sha256sums.txt`、`build.log`，云端全程不接触原厂镜像与壁纸文件。
 
 ### 2. 本地 PC 合成 `recovery.img`
@@ -150,7 +152,7 @@ python3 uboot/pack-local-recovery.py \
 - [ ] **供电与救砖条件完备**：平板电量 `≥ 60%`，准备好可靠 USB-C 数据线、PC 端 `adb`/`fastboot` 环境，并确认掌握 9008 工程线或原厂恢复方案。
 - [ ] **写入目标分区已二次核对**：确认刷写命令仅针对本机实际 `recovery` 分区节点，绝不误写 `boot`、`xbl`、`abl` 等核心引导分区。
 
-## 实机首测清单
+## 历史测试计划（已停用）
 
 首次刷入 U-Boot `recovery.img` 并触发进入 recovery 引导后，按以下顺序逐项验证并记录结果：
 
@@ -158,7 +160,7 @@ python3 uboot/pack-local-recovery.py \
   - 确认开机显示为 **90° 正常横屏（2560×1600）**，无倒置、竖屏、撕裂或红蓝通道互换；
   - 确认 `/uboot-bg.bmp`（或 `/uboot-bg.bmp.gz`）完整铺满背景，左侧暗色菜单面板与 TrueType 标题/选项文字清晰无裁切；
   - （可选复测）临时移除壁纸文件重启，确认能干净降级到纯色背景而不花屏、不死机。
-- [ ] **2. RT8555 背光点亮**
+- [ ] **2. 背光点亮**
   - 确认进入 U-Boot 后背光稳定亮起、亮度正常，无黑屏（仅靠手电筒可见画面）或闪烁现象。
 - [ ] **3. 物理三键与倒计时交互**
   - 确认初始显示 10 秒倒计时（`Starting Ubuntu in N s`）；

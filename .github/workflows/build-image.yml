@@ -218,9 +218,13 @@ jobs:
       - name: Generate release notes
         run: |
           {
-            echo "# MatePad 11 (DBY-W09) GNOME fusion image - ${PREFIX}"
+            echo "# MatePad 11 · GNOME Fusion 历史方案 · 个人自用"
             echo
-            echo "> **Untested on real hardware / 未实机验证.** Automatically built by GitHub Actions:"
+            echo "此构建使用 boot 切换方案，不含 V9 双卡菜单。自动构建仅检查打包结果，设备兼容性需单独验证。"
+            echo
+            echo "[V9 实测记录](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/uboot/v9/README.md) · [旧镜像说明](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/GNOME-Fusion.md)"
+            echo
+            echo "构建记录"
             echo "> ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             echo "## Assets"
@@ -239,7 +243,7 @@ jobs:
             echo "| svesnav Kubuntu image \`${KUBUNTU_PART00}\` + \`${KUBUNTU_PART01}\` | ${KUBUNTU_TAG} | \`${KUBUNTU_SHA256}\` |"
             echo "| svesnav boot bundle \`${BOOT_ASSET}\` | ${KERNEL_TAG} | \`${BOOT_SHA256}\` |"
             echo
-            echo "Flash with the svesnav dby-w09-installer (local \`.img.xz\`). See the repository README for risks and rollback."
+            echo "安装会擦除目标 TF 卡并改写启动分区。请勿用于已安装 V9 的设备。"
           } > "$RUNNER_TEMP/release-notes.md"
           cat "$RUNNER_TEMP/release-notes.md"
 
@@ -253,7 +257,7 @@ jobs:
             "out/${PREFIX}.img.xz.sha256" \
             "out/${PREFIX}.img.size" \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "MatePad 11 GNOME fusion ${PREFIX} (pre-release, untested)" \
+            --title "个人自用 · GNOME Fusion 预发布镜像 · ${PREFIX}" \
             --notes-file "$RUNNER_TEMP/release-notes.md" \
             --prerelease
           gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json tagName,isPrerelease,url
