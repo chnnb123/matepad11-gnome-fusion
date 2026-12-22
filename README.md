@@ -130,8 +130,15 @@
 
 镜像内含的软件遵循各自许可证（内核与多数组件为 GPL）。本仓库不含任何华为固件文件——设备文件由安装器在刷机时从平板本机拷贝。
 
+## U-Boot 图形引导实验（个人自用）
+
+本仓库同时维护一份面向 **Huawei MatePad 11（DBY-W09）个人自用** 的 U-Boot v2026.10 开源打包与说明框架，位于 [`uboot/README.md`](uboot/README.md)：
+
+- 纯开源补丁、配置、脚本与文档，**不含**任何华为原厂闭源分区镜像（`recovery.img` / `ramdisk` / `dtbo` / `dtb`）或游戏壁纸图片；
+- 云端 GitHub Actions 仅交叉编译 `u-boot.bin` 并做静态校验，最终 `recovery.img` 在本地 PC 结合个人备份的原厂镜像合成，壁纸通过 TF 卡根目录 `/uboot-bg.bmp`（或 `.bmp.gz`）免重刷动态加载。
+
 ## 后续计划
 
 - 实机验证后修复：GDM 自动登录、触摸/笔、休眠耗电、WiFi/蓝牙地址注入
 - 跟进含 MMCX 补丁的内核，解决 1080p 硬解
-- U-Boot 图形启动菜单版（单独实验，先备份 recovery/misc）
+- U-Boot 图形启动菜单版（个人自用实验，详见 [`uboot/README.md`](uboot/README.md)，刷机前务必备份 `recovery`/`misc`/`boot`/`dtbo`）

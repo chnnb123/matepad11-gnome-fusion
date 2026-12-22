@@ -1,0 +1,36 @@
+# U-Boot subproject safety gate (never commit OEM blobs, build outputs, or wallpapers)
+backup/
+work/
+out/
+build/
+dl/
+
+# OEM partition images, ramdisk, device tree blobs
+*.img
+*.img.gz
+*.img.xz
+*.dtb
+*.dtbo
+ramdisk*
+
+# U-Boot source tarballs and compiled binary outputs
+u-boot*.tar.gz
+u-boot*.tar.bz2
+u-boot*.tar.xz
+u-boot.bin
+u-boot-nodtb.bin
+u-boot-dtb.bin
+u-boot.dtb
+u-boot.elf
+*.bin
+
+# Wallpaper & copyrighted image assets (stored locally on PC / TF card only)
+*.bmp
+*.bmp.gz
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# Offline local asset verification manifest
+wallpapers-manifest.txt

@@ -1,12 +1,32 @@
-# Build inputs and intermediates (large binaries, never commit)
+# Build inputs, local outputs, and intermediates (large binaries, never commit)
 work/
 dl/
+out/
+backup/
 
-# Image artifacts
+# Image artifacts and OEM partition dumps (never commit)
 *.img
+*.img.gz
 *.img.xz
 !*.img.size
 !*.img.xz.sha256
+*.dtb
+*.dtbo
+ramdisk*
+
+# U-Boot upstream tarballs and compiled binaries (never commit)
+u-boot*.tar.gz
+u-boot*.tar.bz2
+u-boot*.tar.xz
+u-boot.bin
+u-boot-nodtb.bin
+u-boot-dtb.bin
+u-boot.dtb
+u-boot.elf
+
+# Wallpaper / media assets (never commit)
+*.bmp
+*.bmp.gz
 
 # Other large/derived binary artifacts
 *.itb
