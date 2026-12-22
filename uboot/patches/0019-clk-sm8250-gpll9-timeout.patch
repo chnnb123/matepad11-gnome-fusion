@@ -1,0 +1,70 @@
+--- a/drivers/clk/qcom/clock-qcom.h
++++ b/drivers/clk/qcom/clock-qcom.h
+@@ -103,7 +103,7 @@ struct msm_clk_priv {
+ };
+ 
+ int qcom_cc_bind(struct udevice *parent);
+-void clk_enable_gpll0(phys_addr_t base, const struct pll_vote_clk *gpll0);
++int clk_enable_gpll0(phys_addr_t base, const struct pll_vote_clk *gpll0);
+ void clk_bcr_update(phys_addr_t apps_cmd_rgcr);
+ void clk_enable_cbc(phys_addr_t cbcr);
+ void clk_enable_vote_clk(phys_addr_t base, const struct vote_clk *vclk);
+--- a/drivers/clk/qcom/clock-qcom.c
++++ b/drivers/clk/qcom/clock-qcom.c
+@@ -38,6 +38,7 @@
+ #define GDSC_PWR_ON_MASK		BIT(31)
+ #define CFG_GDSCR_OFFSET		0x4
+ #define GDSC_STATUS_POLL_TIMEOUT_US	1500
++#define GPLL_STATUS_POLL_TIMEOUT_US	10000
+ 
+ /* Enable clock controlled by CBC soft macro */
+ void clk_enable_cbc(phys_addr_t cbcr)
+@@ -48,15 +49,18 @@ void clk_enable_cbc(phys_addr_t cbcr)
+ 		;
+ }
+ 
+-void clk_enable_gpll0(phys_addr_t base, const struct pll_vote_clk *gpll0)
++int clk_enable_gpll0(phys_addr_t base, const struct pll_vote_clk *gpll0)
+ {
++	u32 val;
++
+ 	if (readl(base + gpll0->status) & gpll0->status_bit)
+-		return; /* clock already enabled */
++		return 0; /* clock already enabled */
+ 
+ 	setbits_le32(base + gpll0->ena_vote, gpll0->vote_bit);
+ 
+-	while ((readl(base + gpll0->status) & gpll0->status_bit) == 0)
+-		;
++	return readl_poll_sleep_timeout(base + gpll0->status, val,
++					val & gpll0->status_bit,
++					1, GPLL_STATUS_POLL_TIMEOUT_US);
+ }
+ 
+ #define BRANCH_ON_VAL (0)
+--- a/drivers/clk/qcom/clock-sm8250.c
++++ b/drivers/clk/qcom/clock-sm8250.c
+@@ -71,9 +71,13 @@ static ulong sm8250_set_rate(struct clk *clk, ulong rate)
+ 				     16);
+ 
+ 		return freq->freq;
+-	case GCC_SDCC2_APPS_CLK:
++	case GCC_SDCC2_APPS_CLK: {
++		int ret;
++
+ 		/* Enable GPLL9 so that we can point SDCC2_APPS_CLK_SRC at it */
+-		clk_enable_gpll0(priv->base, &gpll9_vote_clk);
++		ret = clk_enable_gpll0(priv->base, &gpll9_vote_clk);
++		if (ret)
++			return ret;
+ 		freq = qcom_find_freq(ftbl_gcc_sdcc2_apps_clk_src, rate);
+ 		printf("%s: got freq %u\n", __func__, freq->freq);
+ 		WARN(freq->src != CFG_CLK_SRC_GPLL9,
+@@ -84,6 +88,7 @@ static ulong sm8250_set_rate(struct clk *clk, ulong rate)
+ 				     CFG_CLK_SRC_GPLL9, 8);
+ 
+ 		return rate;
++	}
+ 	default:
+ 		return 0;
+ 	}

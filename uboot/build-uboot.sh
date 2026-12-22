@@ -21,7 +21,7 @@ build() {
     tar xzf "$archive" --strip-components=1 -C "$src"
     local i file
     local series=("$root"/patches/*.patch)
-    [[ ${#series[@]} == 18 ]] || exit 1
+    [[ ${#series[@]} == 19 ]] || exit 1
     for i in "${!series[@]}"; do
         file=${series[i]}
         [[ ${file##*/} == "$(printf '%04d-' "$((i+1))")"* ]] || exit 1
@@ -47,7 +47,7 @@ build() {
     grep -Fxq 'CONFIG_BOOTCOMMAND="run menucmd"' "$obj/.config"
     "${mk[@]}" -j"${JOBS:-4}"
     "${cross}nm" --defined-only "$obj/u-boot" > "$obj/symbols"
-    for i in dby_b1_pick dby_stage_mark misc_bcb_arm misc_block_gate misc_scsi_gate misc_transport_gate video_sync do_run do_bootmenu; do
+    for i in dby_b1_pick dby_stage_mark clk_enable_gpll0 misc_bcb_arm misc_block_gate misc_scsi_gate misc_transport_gate video_sync do_run do_bootmenu; do
         grep -Eq "[[:space:]]$i$" "$obj/symbols" || { echo "Missing symbol $i"; exit 1; }
     done
     for i in dby_rt8555_backlight_init geni_se_of_to_plat geni_i2c_probe qcom_geni_fw_initialise; do

@@ -1,6 +1,6 @@
 --- a/drivers/video/simplefb.c
 +++ b/drivers/video/simplefb.c
-@@ -8,9 +8,51 @@
+@@ -8,9 +8,53 @@
  #include <fdt_support.h>
  #include <log.h>
  #include <video.h>
@@ -28,6 +28,7 @@
 +
 +static phys_addr_t dby_phys_fb;
 +static u32 dby_phys_stride;
++static u64 dby_phys_limit;
 +
 +void dby_stage_mark(u32 argb)
 +{
@@ -35,7 +36,8 @@
 +	u32 rows = 32;
 +	u32 cols, r, c;
 +
-+	if (!dby_phys_fb || !dby_phys_stride)
++	if (!dby_phys_fb || !dby_phys_stride || (dby_phys_stride & 3) ||
++	    (u64)rows * dby_phys_stride > dby_phys_limit)
 +		return;
 +	cols = dby_phys_stride / sizeof(u32);
 +	for (r = 0; r < rows; r++) {
@@ -52,7 +54,7 @@
  
  static int simple_video_probe(struct udevice *dev)
  {
-@@ -18,10 +60,12 @@
+@@ -18,10 +62,12 @@
  	struct video_priv *uc_priv = dev_get_uclass_priv(dev);
  	ofnode node = dev_ofnode(dev);
  	const char *format;
@@ -67,7 +69,7 @@
  	struct ofnode_phandle_args args;
  
  	ret = dev_read_phandle_with_args(dev, "memory-region", NULL, 0, 0, &args);
-@@ -38,22 +82,6 @@
+@@ -38,22 +81,6 @@
  	debug("%s: base=%llx, size=%llu\n",
  	      __func__, (unsigned long long)base, (unsigned long long)size);
  
@@ -90,7 +92,7 @@
  	debug("%s: Query resolution...\n", __func__);
  
  	ret = ofnode_read_u32(node, "width", &width);
-@@ -62,19 +90,9 @@
+@@ -62,19 +89,9 @@
  		log_err("%s: invalid width or height: %d\n", __func__, ret);
  		return ret ?: -EINVAL;
  	}
@@ -111,7 +113,7 @@
  	if (!format) {
  		log_err("%s: please add required property \"format\"\n", __func__);
  		return -EINVAL;
-@@ -99,6 +117,99 @@
+@@ -99,6 +119,108 @@
  		return -EINVAL;
  	}
  
@@ -126,8 +128,13 @@
 +#endif
 +
 +	bpp = VNBYTES(uc_priv->bpix);
++	if (bpp <= 0 || width > U32_MAX / bpp)
++		return -EINVAL;
 +	if (!stride)
 +		stride = width * bpp;
++	if (stride < width * bpp || (stride & (bpp - 1)) ||
++	    (u64)stride > size / height)
++		return -EINVAL;
 +	phys_bytes = (u64)stride * height;
 +
 +	if (IS_ENABLED(CONFIG_VIDEO_COPY) && uc_priv->bpix == VIDEO_BPP32 &&
@@ -204,9 +211,13 @@
 +			flush_dcache_range((ulong)plat->base,
 +					   ALIGN((ulong)plat->base + (ulong)plat->size, 64));
 +	}
-+	dby_phys_fb = base;
-+	dby_phys_stride = stride;
-+	dby_stage_mark(0xff0033cc);	/* Stage A: simple_video_probe done */
++	if (uc_priv->bpix == VIDEO_BPP32 && !(stride & 3) &&
++	    height >= 32 && (u64)32 * stride <= clear_bytes) {
++		dby_phys_fb = base;
++		dby_phys_stride = stride;
++		dby_phys_limit = clear_bytes;
++		dby_stage_mark(0xff0033cc);	/* Stage A: simple_video_probe done */
++	}
 +
  	return 0;
  }
