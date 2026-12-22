@@ -47,8 +47,14 @@ build() {
     grep -Fxq 'CONFIG_BOOTCOMMAND="run menucmd"' "$obj/.config"
     "${mk[@]}" -j"${JOBS:-4}"
     "${cross}nm" --defined-only "$obj/u-boot" > "$obj/symbols"
-    for i in dby_b1_pick dby_stage_mark dby_rt8555_backlight_init misc_bcb_arm misc_block_gate misc_scsi_gate misc_transport_gate video_sync do_run do_bootmenu; do
+    for i in dby_b1_pick dby_stage_mark misc_bcb_arm misc_block_gate misc_scsi_gate misc_transport_gate video_sync do_run do_bootmenu; do
         grep -Eq "[[:space:]]$i$" "$obj/symbols" || { echo "Missing symbol $i"; exit 1; }
+    done
+    for i in dby_rt8555_backlight_init geni_se_of_to_plat geni_i2c_probe qcom_geni_fw_initialise; do
+        if grep -Eq "[[:space:]]$i$" "$obj/symbols"; then
+            echo "Unexpected GENI/RT8555 symbol $i" >&2
+            exit 1
+        fi
     done
     python3 - "$obj/u-boot.bin" <<'PY'
 import gzip, pathlib, re, sys
