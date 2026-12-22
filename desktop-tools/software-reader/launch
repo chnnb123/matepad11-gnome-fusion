@@ -1,0 +1,13 @@
+#!/bin/sh
+base="$HOME/.local/share/matepad-software-zh"
+export LANGUAGE=zh_CN:zh-Hans-CN:zh-CN:zh-Hans:zh_CN.UTF-8:zh
+# 仅在入口和模块的校验通过后加载扩展，升级导致不匹配时仍可启动商店。
+if [ -z "$GIO_EXTRA_MODULES" ] && [ -x /usr/bin/python3 ] && [ -x /usr/bin/uconv ] && [ -f "$base/abi" ] &&
+   [ "$(stat -c %s "$base/model/encoder_model_quantized.onnx" 2>/dev/null)" = 52899742 ] &&
+   [ "$(stat -c %s "$base/model/decoder_model_merged_quantized.onnx" 2>/dev/null)" = 60212804 ] &&
+   [ -d "$base/deps/onnxruntime" ] &&
+   [ "$(find "$base/module" -mindepth 1 -maxdepth 1 -printf '%f' 2>/dev/null)" = "libmpreader.so" ] &&
+   (cd "$base" && /usr/bin/sha256sum --status -c abi); then
+    export GIO_EXTRA_MODULES="$base/module"
+fi
+exec /usr/bin/gnome-software "$@"

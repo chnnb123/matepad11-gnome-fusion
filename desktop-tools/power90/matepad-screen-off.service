@@ -1,0 +1,16 @@
+[Unit]
+Description=MatePad battery screen-off suspend guard
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -BEs %h/.local/share/matepad-screen-off-v1/screen_off.py --watch
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

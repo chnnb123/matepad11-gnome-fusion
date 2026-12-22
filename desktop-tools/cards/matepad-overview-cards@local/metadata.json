@@ -1,0 +1,8 @@
+{
+  "uuid": "matepad-overview-cards@local",
+  "name": "MatePad Overview Cards",
+  "description": "Show windows from all workspaces in the primary screen's native window picker.",
+  "shell-version": ["46"],
+  "session-modes": ["user"],
+  "version": 1
+}
