@@ -524,3 +524,16 @@
  		compatible = "qcom,sm8250-sdhci", "qcom,sdhci-msm-v5";
  		clocks = <&gcc GCC_SDCC2_AHB_CLK>, <&gcc GCC_SDCC2_APPS_CLK>, <&xo>;
  		clock-names = "iface", "core", "xo";
+--- a/drivers/video/Makefile
++++ b/drivers/video/Makefile
+@@ -16,6 +16,10 @@
+ endif
+ obj-$(CONFIG_CONSOLE_ROTATION) += console_core.o
+ obj-$(CONFIG_CONSOLE_TRUETYPE) += console_truetype.o fonts/
++ifeq ($(CONFIG_ARM64),y)
++# ARMv8 start.S enables FP before DM. Only stb_truetype needs FP here.
++CFLAGS_REMOVE_console_truetype.o += -mgeneral-regs-only
++endif
+ obj-$(CONFIG_DISPLAY) += display-uclass.o
+ obj-$(CONFIG_VIDEO_MIPI_DSI) += dsi-host-uclass.o
+ obj-$(CONFIG_$(PHASE_)VIDEO) += video-uclass.o vidconsole-uclass.o

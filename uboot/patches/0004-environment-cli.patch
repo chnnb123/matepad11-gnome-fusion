@@ -26,6 +26,15 @@
  #endif
  #endif
  
+@@ -1113,7 +1105,7 @@
+ #endif
+ };
+ 
+-static int do_env(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++static int __maybe_unused do_env(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+ {
+ 	struct cmd_tbl *cp;
+ 
 @@ -1200,91 +1192,27 @@
  #endif
  	"env set [-f] name [arg ...]\n");
