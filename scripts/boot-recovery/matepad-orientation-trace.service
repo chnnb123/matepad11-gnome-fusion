@@ -1,0 +1,18 @@
+[Unit]
+Description=MatePad temporary display orientation diagnostics
+After=systemd-user-sessions.service
+ConditionPathExists=/proc/device-tree/model
+
+[Service]
+Type=exec
+User=1000
+Group=1000
+Environment=XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+ExecStart=/usr/bin/python3 -IBu /usr/local/sbin/matepad-boot-recover --trace
+RuntimeMaxSec=680
+Restart=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ReadOnlyPaths=/home /root
+UMask=0077

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.matepad-recents" path="/org/gnome/shell/extensions/matepad-recents/">
+    <key name="toggle-recents" type="as">
+      <default>['&lt;Super&gt;c']</default>
+      <summary>Toggle MatePad Minimal Recents</summary>
+      <description>Keyboard shortcut to open or close the minimal multitasking card view (verified conflict-free on MatePad 11).</description>
+    </key>
+    <key name="enable-three-finger-swipe" type="b">
+      <default>true</default>
+      <summary>Enable three-finger vertical swipe</summary>
+      <description>Use three-finger swipe up on desktop to open recents and swipe down to close.</description>
+    </key>
+    <key name="locked-app-ids" type="as">
+      <default>[]</default>
+      <summary>Locked application keys</summary>
+      <description>App-level lock keys persisted across screen lock and disable/enable cycles.</description>
+    </key>
+  </schema>
+</schemalist>

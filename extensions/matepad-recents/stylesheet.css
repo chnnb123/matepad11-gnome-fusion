@@ -1,0 +1,230 @@
+/* MatePad Minimal Recents — Refined HarmonyOS-inspired overlay for MatePad 11 (175% 1464x915) */
+
+.matepad-recents-panel-button {
+    -natural-hpadding: 11px;
+    min-width: 38px;
+}
+
+.matepad-recents-panel-button:active,
+.matepad-recents-panel-button.active {
+    background-color: rgba(59, 110, 156, 0.16);
+    border-radius: 99px;
+}
+
+.matepad-recents-panel-cancel-btn {
+    border-radius: 99px;
+    padding: 0;
+    background-color: rgba(255, 255, 255, 0.20);
+    border: 1px solid rgba(255, 255, 255, 0.34);
+    color: rgba(250, 252, 255, 0.96);
+    box-shadow: 0 2px 10px rgba(8, 16, 28, 0.24);
+    transition-duration: 140ms;
+}
+
+.matepad-recents-panel-cancel-btn:hover {
+    background-color: rgba(255, 255, 255, 0.30);
+    border: 1px solid rgba(255, 255, 255, 0.50);
+    color: #ffffff;
+}
+
+.matepad-recents-overlay {
+    background-color: transparent;
+}
+
+.matepad-recents-backdrop {
+    background-color: #101a28;
+}
+
+.matepad-recents-scrim {
+    background-color: rgba(16, 26, 40, 0.38);
+}
+
+.matepad-recents-scroll {
+    background-color: transparent;
+}
+
+.matepad-recents-strip {
+    spacing: 20px;
+}
+
+.matepad-recents-card {
+    spacing: 8px;
+    padding: 4px;
+}
+
+.matepad-recents-card-header {
+    spacing: 6px;
+    padding: 2px 4px 2px 8px;
+    min-height: 40px;
+    border-radius: 14px;
+    background-color: rgba(12, 20, 32, 0.54);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.matepad-recents-card-app-icon {
+    icon-size: 22px;
+}
+
+.matepad-recents-card-title {
+    color: rgba(250, 252, 255, 0.96);
+    font-size: 14px;
+    font-weight: 500;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.matepad-recents-header-btn {
+    min-width: 40px;
+    min-height: 40px;
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    padding: 0;
+    background-color: rgba(255, 255, 255, 0.08);
+    color: rgba(242, 247, 255, 0.88);
+    transition-duration: 140ms;
+}
+
+.matepad-recents-header-btn:hover {
+    background-color: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+}
+
+.matepad-recents-lock-btn.locked {
+    background-color: rgba(96, 178, 255, 0.30);
+    color: #a8d8ff;
+    border: 1px solid rgba(140, 206, 255, 0.62);
+}
+
+/* Floating corner close badge on preview frame — never shifts the header lock button on hover */
+.matepad-recents-close-badge {
+    min-width: 40px;
+    min-height: 40px;
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    margin: 10px;
+    padding: 0;
+    background-color: rgba(18, 28, 42, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    color: rgba(255, 255, 255, 0.96);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
+    transition-duration: 140ms;
+}
+
+.matepad-recents-close-badge:hover {
+    background-color: rgba(226, 78, 78, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.44);
+    color: #ffffff;
+}
+
+/* Uniform 2px border across all states to eliminate 1px<->2px layout jitter;
+   outer frame does not clip so soft shadow renders cleanly around 16px rounded inner clone. */
+.matepad-recents-preview-frame {
+    border-radius: 16px;
+    background-color: rgba(18, 26, 38, 0.56);
+    border: 2px solid rgba(255, 255, 255, 0.22);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.20);
+    padding: 0;
+    transition-duration: 150ms;
+}
+
+.matepad-recents-card:hover .matepad-recents-preview-frame {
+    border: 2px solid rgba(255, 255, 255, 0.44);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.26);
+}
+
+.matepad-recents-card.locked .matepad-recents-preview-frame {
+    border: 2px solid rgba(128, 200, 255, 0.88);
+    box-shadow: 0 8px 24px rgba(32, 108, 190, 0.26);
+}
+
+.matepad-recents-card.selected .matepad-recents-preview-frame {
+    border: 2px solid rgba(248, 252, 255, 0.96);
+    box-shadow: 0 12px 30px rgba(8, 18, 34, 0.34);
+}
+
+.matepad-recents-card.locked.selected .matepad-recents-preview-frame {
+    border: 2px solid rgba(164, 218, 255, 1.0);
+}
+
+.matepad-recents-bottom-area {
+    spacing: 10px;
+}
+
+/* Frosted milky circle (48px including border) with deep slate-blue 20px icon */
+.matepad-recents-clean-btn {
+    width: 48px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
+    border-radius: 24px;
+    background-color: rgba(242, 247, 255, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    color: #24364a;
+    box-shadow: 0 8px 20px rgba(8, 16, 28, 0.24);
+    transition-duration: 150ms;
+}
+
+.matepad-recents-clean-btn:hover {
+    background-color: rgba(252, 254, 255, 0.96);
+    border: 1px solid #ffffff;
+    color: #182738;
+}
+
+.matepad-recents-clean-btn:active {
+    background-color: rgba(224, 236, 250, 0.92);
+}
+
+.matepad-recents-clean-btn:insensitive {
+    opacity: 0.42;
+}
+
+.matepad-recents-tooltip {
+    background-color: rgba(16, 26, 40, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 10px;
+    padding: 4px 10px;
+    color: rgba(250, 252, 255, 0.95);
+    font-size: 12px;
+    font-weight: 500;
+}
+
+/* 44px touch target centered 24px from screen bottom; high-contrast bar (>= 3:1 over light sky) */
+.matepad-recents-home-hit {
+    min-width: 180px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0 24px;
+    margin-bottom: 2px;
+}
+
+.matepad-recents-home-bar {
+    width: 112px;
+    height: 5px;
+    border-radius: 3px;
+    background-color: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(15, 23, 42, 0.28);
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.52);
+    transition-duration: 140ms;
+}
+
+.matepad-recents-home-hit:hover .matepad-recents-home-bar {
+    background-color: #ffffff;
+    box-shadow: 0 1px 6px rgba(15, 23, 42, 0.65);
+}
+
+.matepad-recents-toast {
+    background-color: rgba(16, 26, 40, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 99px;
+    padding: 7px 16px;
+    color: rgba(250, 252, 255, 0.96);
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+
+.matepad-recents-empty-icon {
+    icon-size: 44px;
+    color: rgba(255, 255, 255, 0.38);
+}

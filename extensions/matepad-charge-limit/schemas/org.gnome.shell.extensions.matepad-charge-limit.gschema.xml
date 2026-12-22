@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.matepad-charge-limit"
+          path="/org/gnome/shell/extensions/matepad-charge-limit/">
+    <key name="preferred-limit" type="u">
+      <range min="50" max="95"/>
+      <default>80</default>
+      <summary>Preferred battery charge protection limit percentage</summary>
+      <description>
+        Target charge limit percentage (50 to 95) applied when toggling charge
+        protection on from the Quick Settings pill.
+      </description>
+    </key>
+  </schema>
+</schemalist>

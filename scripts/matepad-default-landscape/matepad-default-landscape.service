@@ -1,0 +1,13 @@
+[Unit]
+Description=MatePad 11 default landscape orientation guard on login
+PartOf=graphical-session.target
+After=graphical-session.target org.gnome.Shell@wayland.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -BEs %h/.local/share/matepad-default-landscape/ensure-landscape.py --apply
+NoNewPrivileges=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=graphical-session.target

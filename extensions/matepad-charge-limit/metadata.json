@@ -1,0 +1,10 @@
+{
+  "uuid": "matepad-charge-limit@matepad11.local",
+  "name": "MatePad Charge Limit Toggle",
+  "description": "Quick Settings toggle and preset menu for MatePad 11 battery charge limit protection via org.matepad.ChargeLimit.",
+  "shell-version": [
+    "46"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.matepad-charge-limit",
+  "version": 1
+}

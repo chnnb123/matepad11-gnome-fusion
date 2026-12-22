@@ -1,0 +1,3 @@
+#define ASSET_HEX "1aa4000"
+#define ASSET_LEN 27934720u
+#define ASSET_CRC 0x436cc239u

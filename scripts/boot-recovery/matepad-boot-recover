@@ -1,0 +1,377 @@
+#!/usr/bin/python3
+"""DBY-W09 boot guard. Session bus requests always run as the desktop UID."""
+import json
+import os
+import stat
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+STAMP = Path('/run/matepad-boot-recover.started')
+WAKE = Path('/run/matepad-boot-recover.wake')
+DC = ('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+      'org.gnome.Mutter.DisplayConfig')
+SAVER = ('org.gnome.ScreenSaver','/org/gnome/ScreenSaver','org.gnome.ScreenSaver')
+ESD = '/sys/module/panel_novatek_nt36523/parameters/esd_recovery'
+BASE = '/var/lib/dby-thp/'
+GUARD = 'matepad-default-landscape.service'
+DRM = Path('/sys/class/drm')
+USER = dict(user=1000, group=1000, extra_groups=(), env={
+    'PATH': '/usr/bin:/bin', 'HOME': '/home/tablet', 'LANG': 'C.UTF-8',
+    'XDG_RUNTIME_DIR': '/run/user/1000', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1000/bus'})
+
+def read(path):
+    try:
+        return Path(path).read_text().strip('\0\r\n ')
+    except (OSError, UnicodeError):
+        return ''
+
+def run(*args, desktop=False, limit=2):
+    try:
+        p = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True, timeout=limit,
+                           **(USER if desktop else {}))
+        return p.stdout.strip() if p.returncode == 0 else None
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
+
+def age():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+def hw():
+    return (read('/proc/device-tree/model') == 'Huawei DBY-W09'
+            and read(BASE+'project-id') == 'W2599Z1300')
+
+def alarm():
+    lines = run('/usr/bin/journalctl', '-b', '0', '-k', '-q', '--no-pager',
+                '-o', 'short-monotonic', '--grep=panel-novatek-nt36523 .*esd: both flags high, would reset',
+                limit=4)
+    return any(float(t) < 75 for t in re.findall(r'^\[\s*(\d+\.\d+)\]', lines or '', re.M))
+
+def active(name):
+    return run('/usr/bin/systemctl', 'is-active', name) == 'active'
+
+def devices():
+    return {read(p) for p in Path('/sys/class/input').glob('event*/device/name')}
+
+def primary():
+    return (read(BASE+'backend') == 'thp' and read(ESD) == 'Y'
+            and 'input_mt_wrapper' in devices() and Path('/dev/thp').exists()
+            and bool(run('/usr/bin/pgrep', '-x', 'aptouch_daemon')))
+
+def fallback():
+    return (hw() and read(BASE+'backend') == 'n9z' and read(ESD) == 'Y'
+            and not Path('/dev/thp').exists()
+            and Path('/sys/module/novatek_n9z').is_dir()
+            and {'Novatek N9Z Touchscreen', 'DBY-W09 Touchscreen'} <= devices()
+            and active('matepad-thp.service') and active('matepad-pen.service'))
+
+def display():
+    path = list(DRM.glob('card*-DSI-1/dpms'))
+    return read(path[0]) if len(path) == 1 else ''
+
+def power():
+    return run('/usr/bin/busctl', '--user', '--timeout=1s', 'get-property', *DC,
+               'PowerSaveMode', desktop=True)
+
+def switch(value):
+    return run('/usr/bin/busctl', '--user', '--timeout=1s', 'set-property', *DC,
+               'PowerSaveMode', 'i', str(value), desktop=True) is not None
+
+def session():
+    sid = run('/usr/bin/loginctl', 'show-user', '1000', '-p', 'Display', '--value')
+    if not sid or not sid.isdecimal():
+        return False
+    props = run('/usr/bin/loginctl', 'show-session', sid, '-p', 'Active', '-p', 'Remote',
+                '-p', 'Type', '-p', 'LockedHint', '-p', 'User')
+    return {'Active=yes','Remote=no','Type=wayland','LockedHint=no','User=1000'} <= set((props or '').splitlines())
+
+def transform():
+    if display() != 'On' or not session() or power() != 'i 0':
+        return None
+    if any(read(p) == 'connected' and not p.parent.name.endswith('-DSI-1')
+           for p in DRM.glob('card*-*/status')):
+        return None
+    reply = run('/usr/bin/busctl', '--user', '--timeout=1s', '--json=short',
+                'call', *DC, 'GetCurrentState', desktop=True)
+    try:
+        _, monitors, logical, _ = json.loads(reply)['data']
+        if (len(monitors) == len(logical) == 1 and monitors[0][0][0] == 'DSI-1'
+                and len(logical[0][5]) == 1 and logical[0][5][0][0] == 'DSI-1'
+                and logical[0][3] in (0,1,2,3)):
+            return logical[0][3]
+    except (KeyError, ValueError, TypeError, IndexError):
+        pass
+    return None
+
+def right_up():
+    return run('/usr/bin/busctl','--system','--timeout=1s','get-property',
+               'net.hadess.SensorProxy','/net/hadess/SensorProxy','net.hadess.SensorProxy',
+               'AccelerometerOrientation') == 's "right-up"'
+
+def wake():
+    if not WAKE.exists():
+        return True
+    for _ in range(2):
+        switch(0)
+        time.sleep(.45)
+        if display() == 'On' and power() == 'i 0':
+            WAKE.unlink()
+            return True
+    print('Panel wake unconfirmed')
+    return False
+
+def cycle():
+    if (run('/usr/bin/busctl','--user','--timeout=1s','call',*SAVER,'GetActive',
+            desktop=True) != 'b false' or display() != 'On' or power() != 'i 0'):
+        print('Skip: screen saver active or power state uncertain')
+        return False
+    WAKE.touch(exist_ok=False)
+    off = False
+    try:
+        if switch(3):
+            time.sleep(.75)
+            off = display() == 'Off'
+    finally:
+        on = wake()
+    print('Panel cycle: off observed', off, 'on confirmed', on)
+    return off and on
+
+def late_landscape():
+    if transform() not in (0,2) or not right_up():
+        print('No late rotation needed or safe')
+        return
+    time.sleep(1.5)
+    if (transform() in (0,2) and right_up() and age() < 115
+            and run('/usr/bin/systemctl','--user','is-enabled',GUARD,desktop=True) == 'enabled'):
+        sent = run('/usr/bin/systemctl','--user','--no-block','start',GUARD,desktop=True)
+        print('Requested existing temporary landscape guard:', sent is not None)
+
+def recover():
+    if not (fallback() and alarm() and transform() is not None
+            and fallback() and display() == 'On' and age() < 82):
+        return False
+    print('Early ESD flag and stable N9Z fallback detected')
+    if not cycle():
+        return False
+    time.sleep(2)
+    if not (fallback() and transform() is not None and age() < 92):
+        return False
+    result = run('/usr/bin/systemctl','restart','matepad-thp.service',limit=14)
+    print('Single THP service restart acknowledged:',result is not None)
+    return True
+
+
+# A burst is a diagnostic heuristic, not a positive test for display damage.
+def burst(data, now):
+    from collections import deque
+    groups = (deque(), deque())
+    last = -1
+    for kind, stamp in re.findall(
+            rb'DMD triggered, (926011010_DMDI_THP_HARDWARE_RAW_JUMP|926011028_DMDI_THP_TSA_RAW_OVER_LIMIT)\r?\n'
+            rb'aptouch_daemon: process_hwexcp, time:(\d{1,8}),', data):
+        tick = int(stamp)
+        if tick > min(45000, now*1000) or tick < last:
+            return None
+        last = tick
+        for q in groups:
+            while q and tick-q[0] > 3000:
+                q.popleft()
+        groups[int(kind.startswith(b'926011028'))].append(tick)
+        if min(map(len, groups)) >= 30:
+            return tick
+    return None
+
+def current_log():
+    # PrivateTmp is retained. Read only the already-open root supervisor log.
+    pid = run('/usr/bin/pgrep','-x','aptouch_daemon')
+    if not pid or not pid.isdecimal():
+        return None
+    proc = Path('/proc') / pid
+    fd = proc / 'fd/1'
+    try:
+        if (read(proc/'cgroup') != '0::/system.slice/matepad-thp.service'
+                or proc.stat().st_uid != 0 or os.readlink(fd) != '/tmp/thp-daemon.log'):
+            return None
+        started = int(read(proc/'stat').rsplit(')',1)[1].split()[19])/os.sysconf('SC_CLK_TCK')
+        if not 0 < started < 30:
+            return None
+        key = (pid, started, fd.stat().st_ino)
+        handle = os.open(fd, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+        try:
+            st = os.fstat(handle)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_nlink != 1
+                    or st.st_mode & 0o022 or st.st_ino != key[2]):
+                return None
+            return key, os.read(handle, 524288)
+        finally:
+            os.close(handle)
+    except (OSError, ValueError, IndexError):
+        return None
+
+def untouched():
+    lines = run('/usr/bin/journalctl','-b','0','-k','-q','--no-pager','-o','short-monotonic',
+                '--grep=panel-novatek-nt36523 .*(panel: mode|esd: .*reset)',limit=3)
+    if not lines:
+        return False
+    modes = re.findall(r'^\[\s*(\d+\.\d+)\].*panel: mode',lines,re.M)
+    return len(modes) == 1 and float(modes[0]) < 10 and 'resetting pipe' not in lines and 'reset done' not in lines
+
+def evidence():
+    rec = current_log()
+    if rec:
+        tick = burst(rec[1], age())
+        if tick is not None:
+            return rec[0], tick
+    return None
+
+def try_primary():
+    if not hw() or age() >= 50:
+        return False
+    record = evidence()
+    if not record:
+        return False
+    print('Early THP burst at ms', record[1])
+    if transform() is None or not untouched():
+        print('Skip: session unavailable or panel already cycled')
+        return False
+    time.sleep(1.2)
+    if (not primary() or evidence() != record or not untouched() or transform() is None
+            or display() != 'On' or age() >= 52):
+        print('Skip: changed state or expired')
+        return False
+    print('Primary THP active, one panel cycle, no service restart')
+    cycle()
+    return True
+
+def boot():
+    if age() >= 80 or read('/proc/device-tree/model') != 'Huawei DBY-W09':
+        return
+    try:
+        STAMP.touch(exist_ok=False)
+    except FileExistsError:
+        return
+    print("Guard active, boot second", int(age()))
+    time.sleep(max(0, 32-age()))
+    checked = False
+    while age() < 80:
+        if primary():
+            if not checked:
+                checked = True
+                if try_primary():
+                    for _ in range(42):
+                        time.sleep(1)
+                        if WAKE.exists() or age() >= 106:
+                            break
+                        if _ >= 10 and primary():
+                            break
+                    break
+            if age() >= 52:
+                break
+        if fallback() and transform() is not None:
+            time.sleep(2)
+            if recover():
+                for _ in range(39):
+                    time.sleep(1)
+                    if primary() or age() >= 111:
+                        break
+                print('THP ready:',primary())
+            break
+        time.sleep(2)
+    if not WAKE.exists() and age() < 112 and hw() and (primary() or fallback()):
+        late_landscape()
+
+
+def trace():
+    """Read-only, event-driven session trace. No coordinates or app names."""
+    if os.getuid() != 1000:
+        sys.exit('Trace requires the desktop user')
+    from gi.repository import Gio, GLib
+    for _ in range(60):
+        if Path('/run/user/1000/bus').is_socket():
+            break
+        time.sleep(1)
+    else:
+        return
+    sb = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    lock = Gio.Settings.new('org.gnome.settings-daemon.peripherals.touchscreen')
+    sensor = ('net.hadess.SensorProxy','/net/hadess/SensorProxy','net.hadess.SensorProxy')
+    props = 'org.freedesktop.DBus.Properties'
+    def get(bus, obj, name=None):
+        dest, path, iface = obj
+        try:
+            if obj == SAVER:
+                args = (iface,'GetActive',None)
+            elif name:
+                args = (props, 'Get', GLib.Variant('(ss)',(iface,name)))
+            else:
+                args = (iface,'GetCurrentState',None)
+            value = bus.call_sync(dest,path,*args,None,Gio.DBusCallFlags.NO_AUTO_START,750,None).unpack()
+            if name or obj == SAVER:
+                return value[0]
+            for row in value[2]:
+                if any(part[0]=='DSI-1' for part in row[5]):
+                    return row[3]
+        except (GLib.Error,IndexError,TypeError):
+            pass
+        return None
+
+    pending = set()
+    last = None
+    def snapshot():
+        nonlocal last
+        reason = '+'.join(sorted(pending))
+        pending.clear()
+        orientation = get(system,sensor,'AccelerometerOrientation')
+        if orientation not in ('normal','left-up','right-up','bottom-up','undefined'):
+            orientation = '?'
+        state = (get(sb,DC),orientation,lock.get_boolean('orientation-lock'),
+                 get(sb,DC,'PowerSaveMode'),display(),read(BASE+'backend'),
+                 'input_mt_wrapper' in devices(), get(sb,SAVER))
+        if state != last or 'monitors' in reason:
+            print('cause=%s transform=%s sensor=%s lock=%s power=%s dpms=%s backend=%s native=%s saver=%s' %
+                  ((reason,)+state))
+            last = state
+        return False
+
+    def queue(reason):
+        if not pending:
+            GLib.timeout_add(60,snapshot)
+        pending.add(reason)
+
+    def subscribe(bus,obj,iface,signal,reason,property_name=None):
+        def handle(bus,sender,path,interface,member,params):
+            if property_name:
+                which,changed,invalid = params.unpack()
+                if which != obj[2] or (property_name not in changed and property_name not in invalid):
+                    return
+            queue(reason)
+        bus.signal_subscribe(obj[0],iface,signal,obj[1],None,Gio.DBusSignalFlags.NONE,handle)
+
+    subscribe(sb,SAVER,SAVER[2],'ActiveChanged','saver')
+    subscribe(sb,DC,DC[2],'MonitorsChanged','monitors')
+    subscribe(sb,DC,props,'PropertiesChanged','power','PowerSaveMode')
+    subscribe(sb,DC,props,'PropertiesChanged','managed','PanelOrientationManaged')
+    subscribe(system,sensor,props,'PropertiesChanged','sensor','AccelerometerOrientation')
+    lock.connect('changed::orientation-lock',lambda *_:queue('lock'))
+    loop = GLib.MainLoop()
+    queue('initial')
+    GLib.timeout_add_seconds(10,lambda: (queue('check'),True)[1])
+    GLib.timeout_add_seconds(600,lambda: (loop.quit(),False)[1])
+    loop.run()
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--trace']:
+        trace()
+    elif sys.argv[1:] == ['--check']:
+        print('model/project',hw(),'early ESD',alarm(),'THP',primary(),'N9Z',fallback(),
+              'screen',display(),'session',session(),'transform',transform(),'right-up',right_up())
+    elif sys.argv[1:] == ['--ensure-on']:
+        sys.exit(0 if wake() else 1)
+    elif sys.argv[1:] == ['--boot']:
+        boot()
+    else:
+        sys.exit(2)

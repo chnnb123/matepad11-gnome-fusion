@@ -34,3 +34,20 @@ u-boot.elf
 *.tar.gz
 *.tar.xz
 *.zst
+
+# Personal builds, device data and generated files
+*.apk
+*.aab
+*.p12
+*.jks
+*.keystore
+*.pem
+*.key
+*_ed25519
+*.bin
+*.bgra
+*.o
+*.log
+*.pyc
+__pycache__/
+gschemas.compiled

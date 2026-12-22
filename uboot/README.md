@@ -1,8 +1,10 @@
 # MatePad 11 (DBY-W09) U-Boot 图形引导（个人自用）
 
-> ⚠️ **个人自用 · 未实机验证 / PERSONAL USE ONLY · NOT TESTED ON REAL HARDWARE**
+> **个人自用 · B1 实机启动失败，已回退，请勿刷入。**
 >
-> 本文档及后续合入的 `uboot/` 目录仅用于 **个人自用（Huawei MatePad 11 2021 / DBY-W09，骁龙 865 / SM8250）**。
+> 实机成功的鸣潮双卡版本见 [V9 绘图模块](v9/README.md)。本页以下内容记录早期 B1 的设计和原测试计划。主分支的 18 个补丁及手动工作流只构建 B1。后续试验版 B1-v3 同样未能进入菜单，未合入主分支。
+>
+> 本文档及 `uboot/` 目录仅用于 **个人自用（Huawei MatePad 11 2021 / DBY-W09，骁龙 865 / SM8250）**。
 > 仓库内容为 **100% 纯开源代码**，基于上游 [U-Boot v2026.10](https://source.denx.de/u-boot/u-boot) 与公开的 [youzjuzi/dby-w09-uboot](https://github.com/youzjuzi/dby-w09-uboot) 补丁基线二次适配：
 > - **绝不包含**任何华为原厂闭源分区镜像段（`recovery.img`、`boot.img`、`dtbo.img`、`misc.img`、`ramdisk`、原厂 `dtb`）；
 > - **绝不包含**任何第三方版权图片或游戏壁纸文件（`.bmp` / `.bmp.gz` / `.png` / `.jpg`）。
@@ -11,12 +13,12 @@
 
 ## 两阶段演进路线（B1 → B2）
 
-### 阶段一：B1（当前主线 · 稳定功能闭环）
+### 阶段一：B1（历史实验 · 已停用）
 
 B1 的目标是在不牺牲安全性和可维护性的前提下，完成横屏图形引导、背光、存储/FIT 校验、BCB 回鸿蒙、Fastboot 救砖与 TF 卡免重刷换图：
 
 - **90° 纯横屏显示（2560×1600）**：在原生 `1600×2560` `simple-framebuffer` 上完成 90° 软件旋转输出（逻辑坐标 `(x, y)` 映射至物理 `(1599 - y, x)`，物理行长 `6400`，逻辑行长 `10240`，不启用 TrueType 位图旋转），32bpp `X8R8G8B8` 像素格式，避免竖屏歪头看菜单。
-- **RT8555 背光驱动**：经 SM8250 GENI I2C11（DM I2C，地址 `0x31`）初始化板载 RT8555 背光芯片，亮度 `982`（寄存器 `0x04` 写 `0xd6`、`0x05` 仅更新低两位为 `3`，出错记录后继续），保证脱离原厂引导后稳定点亮。
+- **RT8555 背光驱动**：经 SM8250 GENI I2C11（DM I2C，地址 `0x31`）初始化板载 RT8555 背光芯片，亮度 `982`（寄存器 `0x04` 写 `0xd6`、`0x05` 仅更新低两位为 `3`，出错记录后继续），目标是保持背光点亮。
 - **受控存储与引导链路（ext4 / FIT / BCB / Fastboot）**：
   - microSD（`mmc 0:1`，ext4 **只读**，`CONFIG_MMC_WRITE` / `CONFIG_CMD_EXT4_WRITE` / `CONFIG_FAT_WRITE` 均关闭）加载 Linux FIT 镜像（`dbyfit` 带 48 MiB 长度上限与 FDT/FIT 头边界校验）；
   - UFS 写操作受板级写门禁（0014）严格限制：独立 4 KiB 对齐缓冲，在 HarmonyOS 路径按需探测 UFS 并扫描 SCSI，仅允许设备 0 / target 0 / LUN 0 / `misc` 分区起始块 `9480` / 长度 `512` 块 / 块长 `4096` B / 单块 FUA 写；仅允许清除已有 `boot-recovery` 或空命令，要求后 `4064` 字节一致并写完回读，保留单次清理门禁；
@@ -57,9 +59,9 @@ B1 的目标是在不牺牲安全性和可维护性的前提下，完成横屏�
 | Fastboot 缓冲 | 动态 LMB 分配 | 2 MiB 对齐、大小 `112 MiB`（`0x7000000`）；若与 `0x98000000–0x9e300000` 相交则禁用 Fastboot 入口 |
 | gzip 临时输入 | `malloc` 16 MiB | 读取 `/uboot-bg.bmp.gz` 时动态申请，解压完成后立即释放 |
 
-### 阶段二：B2（后续计划 · 双系统毛玻璃卡片 GUI）
+### 阶段二：B2（原设计，已停止）
 
-B2 聚焦视觉与交互升级，同时严格复用 B1 已验证的底层驱动、安全门禁与 TF 卡壁纸机制：
+B2 聚焦视觉与交互升级，同时严格复用 B1 计划中的底层驱动、安全门禁与 TF 卡壁纸机制：
 
 - 接入 B1 已预留的弱符号渲染入口 `dby_bootgui(menu, vc)`；
 - 将左侧列表菜单演进为**双系统毛玻璃卡片 GUI**（Ubuntu / HarmonyOS 主视觉卡片 + 底部 Fastboot / A·B 槽 / 重启辅助入口）；
@@ -76,7 +78,7 @@ B2 聚焦视觉与交互升级，同时严格复用 B1 已验证的底层驱动�
 
 [2. 本地 PC（离线合成，绝不入库）]
     u-boot.bin + 本地 backup/recovery.img（原厂备份）
-      ──► 本地打包脚本替换 kernel 载荷 ──► 输出：work/recovery.img（待刷镜像）
+      ──► 本地打包脚本替换 kernel 载荷 ──► 输出：work/recovery.img（历史实验，禁止刷入）
 
 [3. TF 卡（免重刷换图）]
     TF 卡第一分区（ext4）根目录放入 /uboot-bg.bmp（或 /uboot-bg.bmp.gz）
@@ -150,7 +152,7 @@ python3 uboot/pack-local-recovery.py \
 - [ ] **供电与救砖条件完备**：平板电量 `≥ 60%`，准备好可靠 USB-C 数据线、PC 端 `adb`/`fastboot` 环境，并确认掌握 9008 工程线或原厂恢复方案。
 - [ ] **写入目标分区已二次核对**：确认刷写命令仅针对本机实际 `recovery` 分区节点，绝不误写 `boot`、`xbl`、`abl` 等核心引导分区。
 
-## 实机首测清单
+## 历史测试计划（已停用）
 
 首次刷入 U-Boot `recovery.img` 并触发进入 recovery 引导后，按以下顺序逐项验证并记录结果：
 

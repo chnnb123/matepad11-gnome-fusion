@@ -1,0 +1,21 @@
+[Unit]
+Description=MatePad DBY-W09 limited panel and touch recovery at boot
+Wants=matepad-orientation-trace.service
+After=matepad-thp.service systemd-journald.service
+ConditionPathExists=/proc/device-tree/model
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -IBu /usr/local/sbin/matepad-boot-recover --boot
+ExecStopPost=/usr/bin/python3 -IBu /usr/local/sbin/matepad-boot-recover --ensure-on
+Restart=no
+RuntimeMaxSec=135
+TimeoutStopSec=12
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

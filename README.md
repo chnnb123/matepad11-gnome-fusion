@@ -1,4 +1,18 @@
-# MatePad 11 (DBY-W09) GNOME Fusion Image
+# MatePad 11 (DBY-W09) · 个人自用归档
+
+**个人自用 / Personal use only · 2026-12-23 结项**
+
+这台 MatePad 11 已实测从鸣潮双卡菜单分别进入 Ubuntu 和 HarmonyOS。Ubuntu 偶发开机花屏和触控初始化失败仍未解决。公开内容仅供查阅，以下三条引导路线不能混用。
+
+| 归档内容 | 实机结果与范围 |
+| --- | --- |
+| [V9 双卡菜单](uboot/v9/README.md) | 基于 Snowpath 0.8.8。公开绘图源码和离线校验方法。两个系统入口在一台 DBY-W09 上通过。 |
+| [B1 横屏实验](uboot/README.md) | 编译成功，实机卡在华为标志，已回退。请勿刷入。 |
+| 2026-12-19 GNOME Fusion 镜像 | 早期 boot 切换方案。原镜像仍未实机验证，下文的镜像与安装说明仅适用于这个版本。 |
+
+[Ubuntu 桌面组件和已知问题](scripts/README.md) 包含 GNOME 46 多任务、充电保护、横屏与启动恢复脚本。仓库不提供 V9 安装包、游戏壁纸、原厂分区备份或可刷镜像。
+
+## GNOME Fusion Image · 2026-12-19
 
 > ⚠️ **未实机验证 / NOT TESTED ON REAL HARDWARE**
 >
@@ -129,16 +143,3 @@
 - [lreykawn](https://github.com/lreykawn)：Ubuntu 24.04 GNOME rootfs 与 dby-w09-services 服务栈
 
 镜像内含的软件遵循各自许可证（内核与多数组件为 GPL）。本仓库不含任何华为固件文件——设备文件由安装器在刷机时从平板本机拷贝。
-
-## U-Boot 图形引导实验（个人自用）
-
-本仓库同时维护一份面向 **Huawei MatePad 11（DBY-W09）个人自用** 的 U-Boot v2026.10 开源打包与说明框架，位于 [`uboot/README.md`](uboot/README.md)：
-
-- 纯开源补丁、配置、脚本与文档，**不含**任何华为原厂闭源分区镜像（`recovery.img` / `ramdisk` / `dtbo` / `dtb`）或游戏壁纸图片；
-- 云端 GitHub Actions 仅交叉编译 `u-boot.bin` 并做静态校验，最终 `recovery.img` 在本地 PC 结合个人备份的原厂镜像合成，壁纸通过 TF 卡根目录 `/uboot-bg.bmp`（或 `.bmp.gz`）免重刷动态加载。
-
-## 后续计划
-
-- 实机验证后修复：GDM 自动登录、触摸/笔、休眠耗电、WiFi/蓝牙地址注入
-- 跟进含 MMCX 补丁的内核，解决 1080p 硬解
-- U-Boot 图形启动菜单版（个人自用实验，详见 [`uboot/README.md`](uboot/README.md)，刷机前务必备份 `recovery`/`misc`/`boot`/`dtbo`）

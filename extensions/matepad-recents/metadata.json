@@ -1,0 +1,9 @@
+{
+  "uuid": "matepad-recents@matepad11.local",
+  "name": "MatePad Minimal Recents",
+  "description": "Minimal HarmonyOS-style multitasking cards with one-tap background cleanup for touch, mouse, and keyboard.",
+  "shell-version": ["46"],
+  "settings-schema": "org.gnome.shell.extensions.matepad-recents",
+  "session-modes": ["user"],
+  "version": 1
+}
