@@ -15,16 +15,16 @@
 
 B1 的目标是在不牺牲安全性和可维护性的前提下，完成横屏图形引导、背光、存储/FIT 校验、BCB 回鸿蒙、Fastboot 救砖与 TF 卡免重刷换图：
 
-- **90° 纯横屏显示（2560×1600）**：在原生 `1600×2560` `simple-framebuffer` 上完成 90° 软件旋转输出，32bpp `X8R8G8B8` 像素格式，避免竖屏歪头看菜单。
-- **RT8555 背光驱动**：经 SM8250 GENI I2C11 初始化板载 RT8555 背光芯片，保证脱离原厂引导后稳定点亮。
+- **90° 纯横屏显示（2560×1600）**：在原生 `1600×2560` `simple-framebuffer` 上完成 90° 软件旋转输出（逻辑坐标 `(x, y)` 映射至物理 `(1599 - y, x)`，物理行长 `6400`，逻辑行长 `10240`，不启用 TrueType 位图旋转），32bpp `X8R8G8B8` 像素格式，避免竖屏歪头看菜单。
+- **RT8555 背光驱动**：经 SM8250 GENI I2C11（DM I2C，地址 `0x31`）初始化板载 RT8555 背光芯片，亮度 `982`（寄存器 `0x04` 写 `0xd6`、`0x05` 仅更新低两位为 `3`，出错记录后继续），保证脱离原厂引导后稳定点亮。
 - **受控存储与引导链路（ext4 / FIT / BCB / Fastboot）**：
-  - microSD（`mmc 0:1`，ext4 **只读**，`CONFIG_MMC_WRITE` / `CONFIG_CMD_EXT4_WRITE` / `CONFIG_FAT_WRITE` 均关闭）加载 Linux FIT 镜像（`dbyfit` 带长度与 FDT/FIT 头边界校验）；
-  - UFS 写操作受板级写门禁限制，仅允许通过 `bcb` 清除 `misc` 分区中的 `command` 字段以重启回 HarmonyOS；
-  - USB DWC3 Fastboot Gadget（`dbyfast`）用于 PC 端连接识别与救砖诊断；
-  - 禁用逃逸至 U-Boot 交互命令行的路径，启动失败或退出 Fastboot 后自动回到固定图形菜单。
+  - microSD（`mmc 0:1`，ext4 **只读**，`CONFIG_MMC_WRITE` / `CONFIG_CMD_EXT4_WRITE` / `CONFIG_FAT_WRITE` 均关闭）加载 Linux FIT 镜像（`dbyfit` 带 48 MiB 长度上限与 FDT/FIT 头边界校验）；
+  - UFS 写操作受板级写门禁（0014）严格限制：独立 4 KiB 对齐缓冲，在 HarmonyOS 路径按需探测 UFS 并扫描 SCSI，仅允许设备 0 / target 0 / LUN 0 / `misc` 分区起始块 `9480` / 长度 `512` 块 / 块长 `4096` B / 单块 FUA 写；仅允许清除已有 `boot-recovery` 或空命令，要求后 `4064` 字节一致并写完回读，保留单次清理门禁；
+  - USB DWC3 peripheral Fastboot Gadget（`dbyfast`）用于 PC 端连接识别与救砖诊断；Flash / erase / UUU / OEM 命令全部关闭（注意：USB RAM 启动可执行另一套系统，写门禁仅约束本 U-Boot 内部写路径，请仅连接可信主机与载荷）；
+  - 禁用逃逸至 U-Boot 交互命令行的路径，启动失败或退出 Fastboot 后自动回到暂停倒计时的固定图形菜单。
 - **TF 卡动态换图（`/uboot-bg.bmp` & `/uboot-bg.bmp.gz`）**：
-  - 每次开机从 TF 卡第一分区（ext4）根目录读取 `/uboot-bg.bmp`（优先）；若不存在则自动尝试 `/uboot-bg.bmp.gz`（gzip 解压并校验头字段、解压长度与 CRC32）；
-  - 未放壁纸或文件校验不通过时，自动降级为纯色背景，不影响引导菜单正常显示与启动；
+  - 每次开机从 TF 卡第一分区（ext4）根目录读取 `/uboot-bg.bmp`（优先）；若不存在则自动尝试 `/uboot-bg.bmp.gz`（建议 `gzip -n`，压缩输入 `≤ 16 MiB`，解压后校验头字段、解压长度与 CRC32）；
+  - 未放壁纸或文件校验不通过时，自动降级为雾灰纯色背景，绘制失败回退原生菜单（仅原生菜单允许清屏），不影响引导菜单正常显示与启动；
   - 更换壁纸只需替换 TF 卡根目录文件，**无需重新编译或重刷 `recovery.img`**。
 - **左侧 TrueType 图形菜单**：
   - 使用内置 TrueType 矢量字体（Nimbus / DejaVu）在屏幕左侧绘制暗色菜单面板、当前选中高亮条与 10 秒自动启动倒计时（按任意键暂停倒计时）。
@@ -42,6 +42,20 @@ B1 的目标是在不牺牲安全性和可维护性的前提下，完成横屏�
 
 - **开机快捷按键**：启动时按住 `Volume Down` 直进 Fastboot；`Volume Up` / `Power` 进入菜单。
 - **菜单操作**：`Volume +` / `Volume -` 上下移动焦点，`Power` 确认执行。
+
+### 内存布局（左闭右开 `[start, end)`）
+
+固定读入区均在 `board_late_init()` 中通过 LMB 显式申请校验，若 ABL 提供的内存映射与下列区间冲突或申请失败，对应读取入口会被直接拒绝（几何定义不代替实机内存核验）：
+
+| 区域用途 | 地址区间 | 说明 |
+|---|---|---|
+| FIT 输入缓冲 | `0x98000000–0x9b000000` | 上限 48 MiB；超过上限或校验失败即拒绝加载（FIT 内核/DTB/initrd 解压目标仍需结合实机文件逐项核验） |
+| BMP 解压目标 | `0x9b000000–0x9c000000` | 16 MiB，供 `/uboot-bg.bmp` 直读或 `/uboot-bg.bmp.gz` 解压输出 |
+| 物理扫描帧缓冲 | `0x9c000000–0x9cfa0000` | 原生 `1600×2560` 扫描输出，物理行长 `6400` 字节 |
+| 逻辑帧缓冲 | `0x9d200000–0x9e1a0000` | 90° 横屏 `2560×1600` 绘制区，逻辑行长 `10240` 字节 |
+| 帧缓冲总保留窗口 | `0x9c000000–0x9e300000` | `cont-splash` 保留区 |
+| Fastboot 缓冲 | 动态 LMB 分配 | 2 MiB 对齐、大小 `112 MiB`（`0x7000000`）；若与 `0x98000000–0x9e300000` 相交则禁用 Fastboot 入口 |
+| gzip 临时输入 | `malloc` 16 MiB | 读取 `/uboot-bg.bmp.gz` 时动态申请，解压完成后立即释放 |
 
 ### 阶段二：B2（后续计划 · 双系统毛玻璃卡片 GUI）
 
@@ -69,19 +83,37 @@ B2 聚焦视觉与交互升级，同时严格复用 B1 已验证的底层驱动�
       ──► U-Boot 启动时动态加载渲染
 ```
 
-### 1. 云端构建（GitHub Actions）
+### 1. 云端构建与静态校验（GitHub Actions）
 
-- 拉取指定版本 U-Boot v2026.10 开源压缩包并校验哈希；
-- 应用本仓库板级配置、设备树与补丁集，使用 `aarch64-linux-gnu-gcc` 交叉编译生成 `u-boot.bin`；
-- 执行静态校验（补丁干净应用、关键配置开关、内存/体积边界、无意外写权限开关）；
-- 上传 `u-boot.bin` 及校验元数据，云端全程不接触原厂镜像与壁纸文件。
+工作流位于 [`.github/workflows/build-uboot.yml`](../.github/workflows/build-uboot.yml)（仅手动 `workflow_dispatch` 触发，`permissions: contents: read`），调用 [`uboot/build-uboot.sh`](build-uboot.sh) 在全新不存在的工作目录中完成确定性构建（`SOURCE_DATE_EPOCH=1791417600`）：
+
+```sh
+bash ./uboot/build-uboot.sh <u-boot-v2026.10.tar.gz> <new-work-dir>
+```
+
+构建脚本执行以下强校验（任一项失败即终止）：
+- **上游归档校验**：核对 U-Boot `v2026.10` 官方标签归档 SHA-256（`f943a88389c8fd70a6b0d061a88267465e143c7ca6ea2b75837ab20f5b60c739`）；
+- **逐项零模糊补丁应用**：严格按 `0001`–`0018` 顺序使用 GNU `patch -p1 --batch --forward --fuzz=0` 打入（0001–0013 沿用 `youzjuzi/dby-w09-uboot` 公开基线，0004 恢复 `run` 注册，0014–0018 为 BCB 写门禁 / USB+I2C11 / RT8555 / 90° 旋转 / B1 图形菜单；不可用 `git apply` 代替）；
+- **配置白名单与黑名单校验**：复制 `board/{sd,ufs,framebuffer}-private.dtsi`、`board/partition-private.h`、`board/dby-w09.env`（`CONFIG_SYS_BOARD=""` 时位于上游 `board/`）与 `configs/dby-w09.config`，执行 `olddefconfig` 后断言所有必备 `CONFIG_*=y` 开启且危险开关（`DBY_TWRP`、`CONSOLE_ROTATION`、`FASTBOOT_FLASH*`、`FASTBOOT_UUU_SUPPORT`、`FASTBOOT_OEM_*`、`MMC_WRITE`、`CMD_EXT4_WRITE`、`CMD_SAVEENV`、`CMD_ERASEENV`）全部关闭；
+- **产物符号与二进制标记校验**：`aarch64-linux-gnu-nm` 核验关键符号（`dby_b1_pick`、`dby_rt8555_backlight_init`、`misc_bcb_arm`、`misc_block_gate`、`misc_scsi_gate`、`misc_transport_gate`、`video_sync`、`do_run`、`do_bootmenu`），校验 `u-boot.bin` 的 ARM64 `ARM\x64` 头与 `≤ 16 MiB` 体积、Snowpath 版本/日期正则与 `/dby-w09-kubuntu.itb` 标记、6 项菜单及 3 项物理按键环境变量；
+- **纯开源上传白名单**：仅上传 `u-boot.bin`、`.config`、`sha256sums.txt`、`build.log`，云端全程不接触原厂镜像与壁纸文件。
 
 ### 2. 本地 PC 合成 `recovery.img`
 
-- 从 GitHub Actions 下载已校验的 `u-boot.bin`；
-- 将个人平板提前备份的原厂 `recovery.img` 放置在本地受 `.gitignore` 保护的 `backup/` 目录（例如 `backup/recovery.img`）；
-- 运行本地打包脚本，保留原厂 `recovery.img` 的 Android boot image 头部参数、ramdisk/dtbo 等闭源段，仅替换其中的 kernel 载荷为 `u-boot.bin`，生成本地可刷写的 `recovery.img`；
-- 核对输出镜像未超过原厂 `recovery` 分区容量上限（`100,663,296` 字节 / 96 MiB）。
+仅在本地使用 [`uboot/pack-local-recovery.py`](pack-local-recovery.py)（无签名、无设备 I/O），配合公开上游打包脚本 `pack-recovery.py`（固定校验 SHA-256 `2ea38d2f099eb681d9d74f1fcafc567f3a94f7b3cf57eb54504a72af28bdd850`，可用 `--tool` 指定路径）：
+
+```sh
+python3 uboot/pack-local-recovery.py \
+  --base <本地96MiB原厂recovery.img> \
+  --expect-base-sha256 <机主独立核对的原厂SHA256> \
+  --kernel <云端下载并校验后的u-boot.bin> \
+  --tool <pack-recovery.py路径> \
+  --out work/recovery-matepad11-b1.img
+```
+
+- 省略 `--out` 时仅在内存执行全量复验；指定 `--out` 时仅允许输出到仓库相邻 `work/` 目录下尚不存在的 `.img` 文件；
+- 脚本自动校验：原厂 96 MiB（`100,663,296` 字节）基线回环、`u-boot.bin` gzip-9 压缩回环、三段原厂闭源载荷（`ramdisk` / `dtbo` / `dtb`）SHA-256 逐字节不变、Android Boot v2 Header SHA-1 ID 复算一致、AVB 覆盖边界与尾区逐字节保留、Snowpath 版本/日期与 FIT 标记命中；
+- **注意**：保留原厂 AVB 尾区**不会**使新内核获得安全启动认证，且离线校验不能替代实机兼容性验证。
 
 ### 3. TF 卡放置动态壁纸（免重刷换图）
 

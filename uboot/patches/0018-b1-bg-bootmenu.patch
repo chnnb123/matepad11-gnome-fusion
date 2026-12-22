@@ -1,0 +1,526 @@
+--- a/cmd/bootmenu.c
++++ b/cmd/bootmenu.c
+@@ -17,6 +17,8 @@
+ #include <linux/delay.h>
+ #include <linux/string.h>
+ #include <diagnostic.h>
++#include <dby-b1.h>
++#include <console.h>
+ 
+ /* Only the board-owned menu opts into a non-exitable policy. */
+ bool __weak dby_bootmenu_fixed(void)
+@@ -597,13 +599,26 @@
+ 	/* Default menu entry is always first */
+ 	menu_default_set(menu, "0");
+ 
+-	puts(ANSI_CURSOR_HIDE);
+-	puts(ANSI_CLEAR_CONSOLE);
+-	printf(ANSI_CURSOR_POSITION, 1, 1);
+-
+-	init = 1;
+-
+-	if (menu_get_choice(menu, &choice) == 1) {
++	/* Keep background intact on the graphical path. ANSI is fallback only. */
++	if (!uefi && dby_bootmenu_fixed()) {
++		int idx = dby_b1_pick(bootmenu);
++
++		if (idx >= 0 && idx < bootmenu->count) {
++			iter = bootmenu->first;
++			while (idx--)
++				iter = iter->next;
++			choice = iter;
++		}
++	}
++	if (!choice) {
++		puts(ANSI_CURSOR_HIDE);
++		puts(ANSI_CLEAR_CONSOLE);
++		printf(ANSI_CURSOR_POSITION, 1, 1);
++		init = 1;
++		if (menu_get_choice(menu, &choice) != 1)
++			goto cleanup;
++	}
++	if (choice) {
+ 		iter = choice;
+ 		title = strdup(iter->title);
+ 		command = strdup(iter->command);
+@@ -720,6 +735,10 @@
+ 	if (delay_str)
+ 		delay = (int)simple_strtol(delay_str, NULL, 10);
+ 
++	console_assign(stdout, "vidconsole");
++	console_assign(stderr, "vidconsole");
++	if (console_assign(stdin, "button-kbd"))
++		puts("No button keyboard, using default console\n");
+ 	bootmenu_show(uefi, delay);
+ 	return 0;
+ }
+--- a/common/main.c
++++ b/common/main.c
+@@ -12,6 +12,8 @@
+ #include <bootstd.h>
+ #include <cli.h>
+ #include <command.h>
++#include <console.h>
++#include <linux/delay.h>
+ #include <console.h>
+ #include <env.h>
+ #include <fdtdec.h>
+@@ -83,7 +85,12 @@
+ 		panic("Failed to boot");
+ 	}
+ 
+-	cli_loop();
++	/* Failed boot, returned fastboot or interrupted autoboot: no shell. */
++	for (;;) {
++		clear_ctrlc();
++		run_command("bootmenu -1", 0);
++		mdelay(200);
++	}
+ 
+ 	panic("No CLI available");
+ }
+--- a/cmd/Makefile
++++ b/cmd/Makefile
+@@ -306,6 +306,6 @@
+ 
+ obj-y += sd-read.o
+ 
+-obj-y += dby-boot.o
++obj-y += dby-boot.o dby-b1.o
+ 
+ obj-$(CONFIG_DBY_TWRP) += dby-twrp.o dby-stock.o
+--- a/cmd/dby-boot.c
++++ b/cmd/dby-boot.c
+@@ -19,7 +19,7 @@
+ 
+ bool dby_bootmenu_fixed(void)
+ {
+-	return entered;
++	return true;
+ }
+ 
+ int dby_boot_misc_status(void)
+--- /dev/null
++++ b/cmd/dby-b1.c
+@@ -0,0 +1,258 @@
++// SPDX-License-Identifier: GPL-2.0+
++/* Fixed DBY-W09 menu. All SD reads are bounded, even if the file changes. */
++#include <cli.h>
++#include <command.h>
++#include <console.h>
++#include <dm.h>
++#include <env.h>
++#include <fs.h>
++#include <gzip.h>
++#include <image.h>
++#include <malloc.h>
++#include <menu.h>
++#include <time.h>
++#include <video.h>
++#include <video_console.h>
++#include <watchdog.h>
++#include <asm/unaligned.h>
++#include <asm/cache.h>
++#include <linux/delay.h>
++#include <linux/errno.h>
++#include <u-boot/crc.h>
++#include <dby-b1.h>
++
++#define BMP_BYTES (54UL + 2560 * 1600 * 3)
++#define W 2560
++#define H 1600
++
++static int read_sd(const char *path, ulong addr, ulong limit, ulong *size)
++{
++	loff_t len, got = 0;
++
++	if (fs_set_blk_dev("mmc", "0:1", FS_TYPE_EXT) ||
++	    fs_size(path, &len) || len <= 0 || len > limit ||
++	    fs_set_blk_dev("mmc", "0:1", FS_TYPE_EXT) ||
++	    fs_read(path, addr, 0, len, &got) || got != len)
++		return -EIO;
++	*size = got;
++	return 0;
++}
++
++static int do_dbyfit(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	ulong size;
++	const void *fit = (const void *)DBY_FIT;
++
++	if (argc != 2 || !dby_fit_ok ||
++	    read_sd(argv[1], DBY_FIT, DBY_BG - DBY_FIT, &size) ||
++	    size < sizeof(struct fdt_header) || fdt_check_header(fit) ||
++	    fdt_totalsize(fit) > size || fit_check_format(fit, size)) {
++		puts("SD: missing, oversized or invalid FIT\n");
++		return CMD_RET_FAILURE;
++	}
++	return run_commandf("bootm %lx", DBY_FIT) ? CMD_RET_FAILURE : 0;
++}
++
++static int do_dbyfast(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	ulong addr = env_get_hex("fastboot_addr_r", 0);
++
++	if (!addr || addr != dby_fastbuf ||
++	    addr > ~0UL - CONFIG_FASTBOOT_BUF_SIZE ||
++	    (addr < DBY_END && addr + CONFIG_FASTBOOT_BUF_SIZE > DBY_FIT))
++		return CMD_RET_FAILURE;
++	return run_commandf("fastboot -l %lx usb 0", addr) ? CMD_RET_FAILURE : 0;
++}
++
++U_BOOT_CMD(dbyfit, 2, 0, do_dbyfit, "boot a bounded SD FIT", "path");
++U_BOOT_CMD(dbyfast, 1, 0, do_dbyfast, "use the allocated USB fastboot buffer", "");
++
++static bool bmp_ok(const u8 *b, ulong n)
++{
++	return n == BMP_BYTES && get_unaligned_le16(b) == 0x4d42 &&
++	       get_unaligned_le32(b + 2) == n && get_unaligned_le32(b + 10) == 54 &&
++	       get_unaligned_le32(b + 14) == 40 && get_unaligned_le32(b + 18) == W &&
++	       get_unaligned_le32(b + 22) == H && get_unaligned_le16(b + 26) == 1 &&
++	       get_unaligned_le16(b + 28) == 24 && !get_unaligned_le32(b + 30);
++}
++
++static const u8 *load_bg(void)
++{
++	ulong n, out;
++	u8 *bmp = (u8 *)DBY_BG, *gz;
++	bool ok = false;
++
++	if (!dby_bg_ok)
++		return NULL;
++	if (!read_sd("/uboot-bg.bmp", DBY_BG, BMP_BYTES, &n) && bmp_ok(bmp, n))
++		return bmp + 54;
++	/* malloc is separate from the reserved FIT, BMP and scanout windows. */
++	gz = memalign(ARCH_DMA_MINALIGN, SZ_16M);
++	if (!gz)
++		return NULL;
++	if (!read_sd("/uboot-bg.bmp.gz", (ulong)gz, SZ_16M, &n) && n >= 20 &&
++	    gz[0] == 31 && gz[1] == 139 && gz[2] == 8 &&
++	    !(gz[3] & ~8) && (!(gz[3] & 8) || memchr(gz + 10, 0, n - 18)) &&
++	    get_unaligned_le32(gz + n - 4) == BMP_BYTES) {
++		out = n;
++		ok = !gunzip(bmp, BMP_BYTES + 1, gz, &out) && bmp_ok(bmp, out) &&
++		     crc32(0, bmp, out) == get_unaligned_le32(gz + n - 8);
++	}
++	free(gz);
++	return ok ? bmp + 54 : NULL;
++}
++
++struct panel {
++	struct udevice *vc;
++	struct video_priv *v;
++};
++
++static void rect(struct panel *p, int x, int y, int w, int h, u32 colour)
++{
++	int i, j;
++	u32 *row = (u32 *)p->v->fb + W * y + x;
++
++	for (j = 0; j < h; j++, row += W)
++		for (i = 0; i < w; i++)
++			row[i] = colour;
++	video_damage(p->vc->parent, x, y, w, h);
++}
++
++static int text_at(struct panel *p, int x, int y, int size, const char *s)
++{
++	if (vidconsole_select_font(p->vc, NULL, size))
++		return -EIO;
++	vidconsole_set_cursor_pos(p->vc, x, y);
++	return vidconsole_put_string(p->vc, s);
++}
++
++static void wallpaper(struct panel *p)
++{
++	const u8 *bits = load_bg();
++	u32 *dst = p->v->fb;
++	int x, y;
++
++	if (!bits) {
++		rect(p, 0, 0, W, H, 0xffcbd4e0);
++		return;
++	}
++	for (y = H - 1; y >= 0; y--) {
++		const u8 *s = bits + y * W * 3;
++
++		for (x = 0; x < W; x++, s += 3)
++			*dst++ = 0xff000000U | (s[2] << 16) | (s[1] << 8) | s[0];
++	}
++	video_damage(p->vc->parent, 0, 0, W, H);
++}
++
++static int paint(struct panel *p, struct bootmenu_data *menu, int left, bool rows)
++{
++	static const char *const labels[] = {
++		"Ubuntu    /    microSD", "HarmonyOS    /    Internal",
++		"Fastboot    /    USB", "Restart",
++		"Ubuntu    /    Kernel A", "Ubuntu    /    Kernel B",
++	};
++	char timer[64];
++	int i;
++
++	if (rows) {
++		for (i = 0; i < ARRAY_SIZE(labels); i++) {
++			int y = 409 + i * 126;
++			bool on = i == menu->active;
++
++			rect(p, 192, y, 1232, 106, on ? 0xff605d92 : 0xff32354e);
++			if (on)
++				rect(p, 192, y, 8, 106, 0xffa9dffe);
++			if (text_at(p, 256, y + 22, 56, labels[i]))
++				return -EIO;
++		}
++	}
++	rect(p, 192, 1180, 1232, 94, 0xff24263d);
++	if (left > 0) {
++		snprintf(timer, sizeof(timer), "Starting Ubuntu in %d s", left);
++		rect(p, 192, 1260, 1232 * min(left, 10) / 10, 5, 0xffa9dffe);
++	} else {
++		strcpy(timer, "Auto start paused");
++	}
++	if (text_at(p, 212, 1192, 38, timer))
++		return -EIO;
++	return video_sync(p->vc->parent, true);
++}
++
++/* A future renderer may return a valid index, or -ENOSYS to defer to B1. */
++int __weak dby_bootgui(struct bootmenu_data *menu, struct udevice *vc)
++{
++	return -ENOSYS;
++}
++
++int dby_b1_pick(struct bootmenu_data *menu)
++{
++	struct panel p;
++	struct cli_ch_state cch;
++	enum bootmenu_key key;
++	ulong start;
++	int last = -2, old = -1, ret = -EIO;
++	u32 fg, bg;
++
++	if (menu->count != 6 || uclass_first_device_err(UCLASS_VIDEO_CONSOLE, &p.vc))
++		return -ENODEV;
++	p.v = dev_get_uclass_priv(p.vc->parent);
++	if (!p.v->fb || !p.v->copy_fb || p.v->xsize != W || p.v->ysize != H ||
++	    p.v->bpix != VIDEO_BPP32 || p.v->line_length != W * 4 ||
++	    p.v->format != VIDEO_X8R8G8B8)
++		return -EINVAL;
++	fg = p.v->colour_fg;
++	bg = p.v->colour_bg;
++	ret = dby_bootgui(menu, p.vc);
++	if (ret != -ENOSYS)
++		goto out;
++	ret = -EIO;
++	wallpaper(&p);
++	p.v->colour_fg = 0xffffff;
++	p.v->colour_bg = 0;
++	rect(&p, 144, 200, 1328, 1192, 0xff24263d);
++	if (text_at(&p, 208, 253, 72, "MatePad 11") ||
++	    text_at(&p, 212, 1298, 38, "Volume +/-    Select        Power    Confirm"))
++		goto out;
++	cli_ch_init(&cch);
++	start = get_timer(0);
++	for (;;) {
++		int left = menu->delay < 0 ? -1 : menu->delay - (int)(get_timer(start) / 1000);
++
++		if (menu->delay >= 0 && left <= 0 && !tstc()) {
++			ret = menu->active;
++			break;
++		}
++		if (left != last || old != menu->active) {
++			if (paint(&p, menu, left, old != menu->active))
++				break;
++			last = left;
++			old = menu->active;
++		}
++		if (menu->delay >= 0 && !tstc()) {
++			schedule();
++			mdelay(10);
++			continue;
++		}
++		menu->delay = -1;
++		key = bootmenu_loop(menu, &cch);
++		if (key == BKEY_UP)
++			menu->active = (menu->active + 5) % 6;
++		else if (key == BKEY_DOWN)
++			menu->active = (menu->active + 1) % 6;
++		else if (key == BKEY_SELECT) {
++			ret = menu->active;
++			break;
++		} else if (key == BKEY_SHORTCUT && cch.shortcut_key >= 0 &&
++			   cch.shortcut_key < 6) {
++			ret = cch.shortcut_key;
++			break;
++		}
++	}
++out:
++	p.v->colour_fg = fg;
++	p.v->colour_bg = bg;
++	vidconsole_select_font(p.vc, NULL, 0);
++	vidconsole_set_cursor_pos(p.vc, 0, 0);
++	return ret;
++}
+--- /dev/null
++++ b/include/dby-b1.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef __DBY_B1_H
++#define __DBY_B1_H
++#include <linux/sizes.h>
++#define DBY_FIT 0x98000000UL
++#define DBY_BG  0x9b000000UL
++#define DBY_FB  0x9c000000UL
++#define DBY_END 0x9e300000UL
++extern bool dby_fit_ok, dby_bg_ok;
++extern ulong dby_fastbuf;
++struct bootmenu_data;
++struct udevice;
++int dby_bootgui(struct bootmenu_data *menu, struct udevice *vc);
++int dby_b1_pick(struct bootmenu_data *menu);
++#endif
+--- a/arch/arm/mach-snapdragon/board.c
++++ b/arch/arm/mach-snapdragon/board.c
+@@ -524,6 +524,9 @@
+ phys_addr_t dby_kernel_buffer;
+ phys_addr_t dby_kernel_comp_buffer;
+ phys_addr_t dby_initrd_buffer, dby_fdt_buffer;
++#include <dby-b1.h>
++bool dby_fit_ok, dby_bg_ok;
++ulong dby_fastbuf;
+ extern int dby_rt8555_backlight_init(void);
+ int board_late_init(void)
+ {
+@@ -531,6 +534,14 @@
+ 	phys_addr_t addr;
+ 	struct fdt_header *fdt_blob = (struct fdt_header *)gd->fdt_blob;
+ 
++	/* Reserve SD windows before any board allocations. Never use failed ranges. */
++	addr = DBY_FIT;
++	dby_fit_ok = !lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &addr,
++				    DBY_BG - DBY_FIT, LMB_NOOVERWRITE);
++	addr = DBY_BG;
++	dby_bg_ok = !lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &addr,
++				   DBY_FB - DBY_BG, LMB_NOOVERWRITE);
++	addr = 0;
+ 	/* We need to be fairly conservative here as we support boards with just 1G of TOTAL RAM */
+ 	status |= !lmb_alloc(SZ_128M, &addr) ?
+ 		env_set_hex("loadaddr", addr) : 1;
+@@ -553,15 +564,15 @@
+ 		env_set_hex("pxefile_addr_r", addr) : 1;
+ 
+ 	if (IS_ENABLED(CONFIG_FASTBOOT)) {
+-		status |= !lmb_alloc(FASTBOOT_BUF_SIZE, &addr) ?
+-			env_set_hex("fastboot_addr_r", addr) : 1;
+-		/*
+-		 * Override loadaddr for memory rich soc since ${loadaddr} and
+-		 * ${kernel_addr_r} need to be different for the Android boot image
+-		 * flow. It's typically safe for ${loadaddr} to be the same address
+-		 * as the fastboot buffer.
+-		 */
+-		status |= env_set_hex("loadaddr", addr);
++		if (!lmb_alloc(FASTBOOT_BUF_SIZE, &addr) && addr &&
++		    addr <= ~0ULL - FASTBOOT_BUF_SIZE &&
++		    (addr + FASTBOOT_BUF_SIZE <= DBY_FIT || addr >= DBY_END) &&
++		    !env_set_hex("fastboot_addr_r", addr)) {
++			dby_fastbuf = addr;
++			status |= env_set_hex("loadaddr", addr);
++		} else {
++			status |= 1;
++		}
+ 	}
+ 
+ 	fdt_status |= !lmb_alloc(SZ_2M, &addr) ?
+@@ -581,7 +592,7 @@
+ 		log_warning("%s: Failed to reserve memory for copying FDT\n",
+ 			    __func__);
+ 	else
+-		memcpy((void *)addr, (void *)gd->fdt_blob,
++		memcpy((void *)dby_fdt_buffer, (void *)gd->fdt_blob,
+ 		       fdt32_to_cpu(fdt_blob->totalsize));
+ 
+ 	configure_env();
+--- a/arch/arm/dts/sd-read.dts
++++ b/arch/arm/dts/sd-read.dts
+@@ -3,7 +3,7 @@
+ #include <dt-bindings/clock/qcom,gcc-sm8250.h>
+ 
+ / {
+-	model = "DBY-W09 U-Boot SD read experiment";
++	model = "Huawei MatePad 11 (DBY-W09)";
+ 	compatible = "huawei,dby-w09-misc-read-only", "qcom,sm8250";
+ 	#address-cells = <2>;
+ 	#size-cells = <2>;
+@@ -14,7 +14,7 @@
+ 		method = "smc";
+ 		bootph-all;
+ 	};
+-	framebuffer: framebuffer {
++	framebuffer: framebuffer@9c000000 {
+ 		compatible = "simple-framebuffer";
+ 		width = <1600>;
+ 		height = <2560>;
+@@ -29,17 +29,17 @@
+ 		#clock-cells = <0>;
+ 		clock-frequency = <19200000>;
+ 	};
+-	gcc: clock-controller {
++	gcc: clock-controller@100000 {
+ 		compatible = "qcom,gcc-sm8250";
+ 		#clock-cells = <1>;
+ 		#reset-cells = <1>;
+ 		#power-domain-cells = <1>;
+ 	};
+-	apps_smmu: iommu {
++	apps_smmu: iommu@15000000 {
+ 		compatible = "qcom,sm8250-smmu-500", "qcom,smmu-500", "arm,mmu-500";
+ 		#iommu-cells = <2>;
+ 	};
+-	ufs_mem_phy: phy {
++	ufs_mem_phy: phy@1d87000 {
+ 		compatible = "qcom,sm8250-qmp-ufs-phy";
+ 		clocks = <&xo>, <&gcc GCC_UFS_PHY_PHY_AUX_CLK>, <&gcc GCC_UFS_1X_CLKREF_EN>;
+ 		clock-names = "ref", "ref_aux", "qref";
+@@ -48,7 +48,7 @@
+ 		power-domains = <&gcc UFS_PHY_GDSC>;
+ 		#phy-cells = <0>;
+ 	};
+-	ufs_mem_hc: ufs {
++	ufs_mem_hc: ufs@1d84000 {
+ 		compatible = "qcom,sm8250-ufshc", "qcom,ufshc", "jedec,ufs-2.0";
+ 		phys = <&ufs_mem_phy>;
+ 		phy-names = "ufsphy";
+@@ -72,9 +72,12 @@
+ 		#address-cells = <2>;
+ 		#size-cells = <2>;
+ 		ranges;
+-		cmd_db: command-db { compatible = "qcom,cmd-db"; no-map; };
+-	};
+-	apps_rsc: rsc {
++		cont-splash@9c000000 {
++			reg = <0 0x9c000000 0 0x2300000>;
++		};
++		cmd_db: command-db@80860000 { compatible = "qcom,cmd-db"; no-map; };
++	};
++	apps_rsc: rsc@18200000 {
+ 		compatible = "qcom,rpmh-rsc";
+ 		reg-names = "drv-0", "drv-1", "drv-2";
+ 		qcom,tcs-offset = <0xd00>;
+@@ -97,7 +100,7 @@
+ 			};
+ 		};
+ 	};
+-	tlmm: pinctrl {
++	tlmm: pinctrl@f100000 {
+ 		compatible = "qcom,sm8250-pinctrl";
+ 		reg-names = "west", "south", "north";
+ 		gpio-controller;
+@@ -108,7 +111,7 @@
+ 			data-pins { pins = "sdc2_data"; bias-pull-up; drive-strength = <16>; };
+ 		};
+ 	};
+-	sdhc_2: mmc {
++	sdhc_2: mmc@8804000 {
+ 		compatible = "qcom,sm8250-sdhci", "qcom,sdhci-msm-v5";
+ 		clocks = <&gcc GCC_SDCC2_AHB_CLK>, <&gcc GCC_SDCC2_APPS_CLK>, <&xo>;
+ 		clock-names = "iface", "core", "xo";

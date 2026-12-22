@@ -1,0 +1,333 @@
+--- a/cmd/bcb.c
++++ b/cmd/bcb.c
+@@ -17,6 +17,7 @@
+ #include <memalign.h>
+ #include <vsprintf.h>
+ #include <linux/err.h>
++#include <misc-clear.h>
+ 
+ static const char * const fields[] = {
+ 	"command",
+@@ -25,7 +26,22 @@
+ 	"stage"
+ };
+ 
+-static struct bootloader_message bcb __aligned(ARCH_DMA_MINALIGN) = { { 0 } };
++static struct {
++	struct bootloader_message msg;
++	u8 pad[4096 - sizeof(struct bootloader_message)];
++} __aligned(ARCH_DMA_MINALIGN) bcb_storage;
++
++/*
++ * Give the BCB command a full block of DMA-safe storage: the SCSI/UFS misc
++ * partition uses 4 KiB blocks, while struct bootloader_message is 2 KiB.
++ * Reading/writing one block through &bcb_storage then keeps bytes 2048..4095 of the
++ * disk block intact instead of overflowing the old 2 KiB object.
++ */
++#include <misc-partition-private.h>
++#include <ufs.h>
++#include <dm/uclass.h>
++#include <dm/uclass-internal.h>
++#include <dm/device.h>
+ static struct disk_partition partition_data;
+ 
+ static struct blk_desc *block;
+@@ -40,20 +56,20 @@
+ static int bcb_field_get(const char *name, char **fieldp, int *sizep)
+ {
+ 	if (!strcmp(name, "command")) {
+-		*fieldp = bcb.command;
+-		*sizep = sizeof(bcb.command);
++		*fieldp = bcb_storage.msg.command;
++		*sizep = sizeof(bcb_storage.msg.command);
+ 	} else if (!strcmp(name, "status")) {
+-		*fieldp = bcb.status;
+-		*sizep = sizeof(bcb.status);
++		*fieldp = bcb_storage.msg.status;
++		*sizep = sizeof(bcb_storage.msg.status);
+ 	} else if (!strcmp(name, "recovery")) {
+-		*fieldp = bcb.recovery;
+-		*sizep = sizeof(bcb.recovery);
++		*fieldp = bcb_storage.msg.recovery;
++		*sizep = sizeof(bcb_storage.msg.recovery);
+ 	} else if (!strcmp(name, "stage")) {
+-		*fieldp = bcb.stage;
+-		*sizep = sizeof(bcb.stage);
++		*fieldp = bcb_storage.msg.stage;
++		*sizep = sizeof(bcb_storage.msg.stage);
+ 	} else if (!strcmp(name, "reserved")) {
+-		*fieldp = bcb.reserved;
+-		*sizep = sizeof(bcb.reserved);
++		*fieldp = bcb_storage.msg.reserved;
++		*sizep = sizeof(bcb_storage.msg.reserved);
+ 	} else {
+ 		printf("Error: Unknown bcb field '%s'\n", name);
+ 		return -1;
+@@ -67,7 +83,7 @@
+ 	block = NULL;
+ 	partition = &partition_data;
+ 	memset(&partition_data, 0, sizeof(struct disk_partition));
+-	memset(&bcb, 0, sizeof(struct bootloader_message));
++	memset(&bcb_storage, 0, sizeof(struct bootloader_message));
+ }
+ 
+ static int __bcb_initialize(const char *iface, int devnum, const char *partp)
+@@ -113,16 +129,29 @@
+ 	return CMD_RET_FAILURE;
+ }
+ 
++static int dby_valid_misc(void)
++{
++	return block && partition && block->uclass_id == UCLASS_SCSI &&
++	       block->devnum == 0 && !block->target && !block->lun &&
++	       block->blksz == MISC_BLKSZ && partition->blksz == MISC_BLKSZ &&
++	       partition->start == MISC_START && partition->size == MISC_BLOCKS &&
++	       !memcmp(partition->name, "misc", 5);
++}
++
+ static int __bcb_load(void)
+ {
+ 	u64 cnt;
+ 	int ret;
+ 
+-	cnt = DIV_ROUND_UP(sizeof(struct bootloader_message), partition->blksz);
++	if (!dby_valid_misc()) {
++		__bcb_reset();
++		return CMD_RET_FAILURE;
++	}
++	cnt = 1;
+ 	if (cnt > partition->size)
+ 		goto err_too_small;
+ 
+-	if (blk_dread(block, partition->start, cnt, &bcb) != cnt) {
++	if (blk_dread(block, partition->start, cnt, &bcb_storage) != cnt) {
+ 		ret = -EIO;
+ 		goto err_read_fail;
+ 	}
+@@ -166,6 +195,17 @@
+ 		return CMD_RET_FAILURE;
+ 	}
+ 
++	__bcb_reset();
++	if (strcmp(iface, "scsi") || devnum || strcmp(argv[2], "misc"))
++		return CMD_RET_FAILURE;
++	if (!blk_get_dev("scsi", 0)) {
++		struct udevice *scsi = NULL;
++
++		if (ufs_probe_dev(0) ||
++		    uclass_find_first_device(UCLASS_SCSI, &scsi) || !scsi ||
++		    scsi_scan_dev(scsi, false))
++			return CMD_RET_FAILURE;
++	}
+ 	ret = __bcb_initialize(iface, devnum, argv[2]);
+ 	if (ret != CMD_RET_SUCCESS)
+ 		return ret;
+@@ -227,7 +267,7 @@
+ 		return bcb_not_loaded();
+ 
+ 	if (argc == 1) {
+-		memset(&bcb, 0, sizeof(bcb));
++		memset(&bcb_storage, 0, sizeof(bcb_storage.msg));
+ 		return CMD_RET_SUCCESS;
+ 	}
+ 
+@@ -289,7 +329,7 @@
+ 	if (bcb_field_get(argv[1], &field, &size))
+ 		return CMD_RET_FAILURE;
+ 
+-	print_buffer((ulong)field - (ulong)&bcb, (void *)field, 1, size, 16);
++	print_buffer((ulong)field - (ulong)&bcb_storage, (void *)field, 1, size, 16);
+ 
+ 	return CMD_RET_SUCCESS;
+ }
+@@ -299,10 +339,27 @@
+ 	u64 cnt;
+ 	int ret;
+ 
+-	cnt = DIV_ROUND_UP(sizeof(struct bootloader_message), partition->blksz);
+-
+-	if (blk_dwrite(block, partition->start, cnt, &bcb) != cnt) {
+-		ret = -EIO;
++	if (!dby_valid_misc()) {
++		__bcb_reset();
++		return CMD_RET_FAILURE;
++	}
++	cnt = 1;
++
++	if (misc_bcb_arm(block, partition->start, cnt, &bcb_storage)) {
++		printf("Error: %d %d:%s BCB store rejected by storage write gate\n",
++		       block->uclass_id, block->devnum, partition->name);
++		return CMD_RET_FAILURE;
++	}
++	ret = (blk_dwrite(block, partition->start, cnt, &bcb_storage) != cnt) ? -EIO : 0;
++	misc_bcb_disarm();
++	if (!ret) {
++		ALLOC_CACHE_ALIGN_BUFFER(u8, verify, MISC_BLKSZ);
++
++		if (blk_dread(block, MISC_START, 1, verify) != 1 ||
++		    memcmp(verify, &bcb_storage, MISC_BLKSZ))
++			ret = -EIO;
++	}
++	if (ret) {
+ 		goto err;
+ 	}
+ 
+--- a/cmd/misc-clear.c
++++ b/cmd/misc-clear.c
+@@ -24,6 +24,12 @@
+ enum permission { CLOSED, ARMED, BLOCK_PASSED, SCSI_PASSED, WRITE_SENT,
+                   SYNC_ARMED, SYNC_SENT };
+ static enum permission permission;
++enum bcb_permission { BCB_CLOSED, BCB_ARMED, BCB_BLOCK_PASSED,
++		      BCB_SCSI_PASSED, BCB_DONE };
++static enum bcb_permission bcb_permission;
++static struct blk_desc *bcb_desc;
++static struct udevice *bcb_bound;
++static const void *bcb_payload;
+ static bool spent, invoked;
+ static struct udevice *bound;
+ static const void *payload;
+@@ -37,20 +43,22 @@
+ 	permission = CLOSED;
+ 	bound = NULL;
+ 	payload = NULL;
++	misc_bcb_disarm();
+ }
+ static int reject(void)
+ {
+ 	revoke();
+ 	return -EROFS;
+ }
+-static bool geometry(struct udevice *dev)
+-{
+-	struct blk_desc *d;
+-	if (!dev) return false;
+-	d = dev_get_uclass_plat(dev);
+-	return d->uclass_id == UCLASS_SCSI && d->target == 0 &&
++static bool geometry_desc(const struct blk_desc *d)
++{
++	return d && d->uclass_id == UCLASS_SCSI && d->devnum == 0 && d->target == 0 &&
+ 	       d->lun == MISC_LUN && d->blksz == MISC_BLKSZ &&
+ 	       MISC_LUN == 0 && MISC_BLKSZ == 4096 && MISC_START <= 0xffffffffULL;
++}
++static bool geometry(struct udevice *dev)
++{
++	return geometry_desc(dev ? dev_get_uclass_plat(dev) : NULL);
+ }
+ static bool exact_command(const unsigned char *buf)
+ {
+@@ -81,6 +89,13 @@
+ }
+ int misc_block_gate(struct udevice *dev, lbaint_t start, lbaint_t count, const void *buf)
+ {
++	if (bcb_permission == BCB_ARMED && dev && bcb_desc &&
++	    dev_get_uclass_plat(dev) == bcb_desc && geometry(dev) &&
++	    start == MISC_START && count == 1 && buf == bcb_payload) {
++		bcb_bound = dev;
++		bcb_permission = BCB_BLOCK_PASSED;
++		return 0;
++	}
+ 	if (permission != ARMED || dev != bound || !geometry(dev) ||
+ 	    start != MISC_START || count != 1 || buf != payload)
+ 		return reject();
+@@ -89,6 +104,11 @@
+ }
+ int misc_scsi_gate(struct udevice *dev, lbaint_t start, lbaint_t count, const void *buf)
+ {
++	if (bcb_permission == BCB_BLOCK_PASSED && dev == bcb_bound && geometry(dev) &&
++	    start == MISC_START && count == 1 && buf == bcb_payload) {
++		bcb_permission = BCB_SCSI_PASSED;
++		return 0;
++	}
+ 	if (permission != BLOCK_PASSED || dev != bound || !geometry(dev) ||
+ 	    start != MISC_START || count != 1 || buf != payload)
+ 		return reject();
+@@ -100,6 +120,16 @@
+ 	u32 lba = (u32)c->cmd[2] << 24 | (u32)c->cmd[3] << 16 |
+ 	          (u32)c->cmd[4] << 8 | c->cmd[5];
+ 	unsigned int count = (unsigned int)c->cmd[7] << 8 | c->cmd[8];
++	if (bcb_permission == BCB_SCSI_PASSED && bcb_bound &&
++	    geometry(bcb_bound) && controller == bcb_bound->parent &&
++	    c->target == 0 && c->lun == MISC_LUN && c->cmdlen == 10 &&
++	    lba == MISC_START && count == 1 && !c->cmd[6] && !c->cmd[9] &&
++	    c->cmd[0] == 0x2a && c->cmd[1] == 0x08 &&
++	    c->pdata == bcb_payload && c->datalen == MISC_BLKSZ &&
++	    c->dma_dir == DMA_TO_DEVICE) {
++		bcb_permission = BCB_DONE; /* One submission, no retry. */
++		return 0;
++	}
+ 	if (!bound || !geometry(bound) || controller != bound->parent ||
+ 	    c->target != 0 || c->lun != MISC_LUN || c->cmdlen != 10 ||
+ 	    lba != MISC_START || count != 1 || c->cmd[6] || c->cmd[9])
+@@ -136,7 +166,57 @@
+ 		printf("\n");
+ 	}
+ }
++void misc_bcb_disarm(void)
++{
++	bcb_permission = BCB_CLOSED;
++	bcb_desc = NULL;
++	bcb_bound = NULL;
++	bcb_payload = NULL;
++}
+ #ifndef DBY_MISC_HOST_TEST
++/*
++ * Arm one BCB store operation. This is deliberately narrower than the
++ * one-shot misc-clear gate: only the SCSI/UFS misc block (LBA 9480, one 4 KiB
++ * block) may be written, the new block must have an all-zero 32-byte command
++ * field, and bytes 32..4095 must be byte-identical to what is currently on
++ * disk. The current on-disk command must be either "boot-recovery\0" or
++ * already empty. Nothing else in internal storage can ever pass this gate.
++ */
++int misc_bcb_arm(struct blk_desc *desc, lbaint_t start, lbaint_t count,
++		 const void *buf)
++{
++	const unsigned char *nw = buf;
++	unsigned char *old;
++	int ret = -EROFS;
++	struct disk_partition gpt;
++
++	misc_bcb_disarm();
++	if (!desc || !buf || start != MISC_START || count != 1 ||
++	    !geometry_desc(desc) || desc->blksz != MISC_BLKSZ)
++		return -EROFS;
++	if (permission != CLOSED || part_get_info_by_name(desc, "misc", &gpt) < 0 ||
++	    gpt.start != MISC_START || gpt.size != MISC_BLOCKS ||
++	    gpt.blksz != MISC_BLKSZ)
++		return -EROFS;
++	old = memalign(ARCH_DMA_MINALIGN, MISC_BLKSZ);
++	if (!old)
++		return -ENOMEM;
++	if (blk_dread(desc, MISC_START, 1, old) != 1)
++		goto out;
++	if (!exact_command(old) && !no_command(old))
++		goto out;
++	if (!no_command(nw) || memcmp(old + 32, nw + 32, MISC_BLKSZ - 32))
++		goto out;
++	bcb_desc = desc;
++	bcb_payload = buf;
++	bcb_permission = BCB_ARMED;
++	ret = 0;
++out:
++	free(old);
++	if (ret)
++		misc_bcb_disarm();
++	return ret;
++}
+ int dby_clear_misc(void)
+ {
+ 	struct udevice *scsi = NULL, *bdev = NULL;
+--- a/include/misc-clear.h
++++ b/include/misc-clear.h
+@@ -7,4 +7,11 @@
+ int misc_scsi_gate(struct udevice *dev, lbaint_t start, lbaint_t count, const void *buf);
+ int misc_transport_gate(struct udevice *controller, struct scsi_cmd *ccb);
+ int misc_scsi_sync(struct udevice *dev);
++/* Precise BCB store gate: only a one-block write to misc LBA that clears the
++ * command field (all zero) while leaving the rest of the block unchanged is
++ * admitted, and only after misc_bcb_arm() validated the current disk contents.
++ */
++int misc_bcb_arm(struct blk_desc *desc, lbaint_t start, lbaint_t count,
++		 const void *buf);
++void misc_bcb_disarm(void);
+ #endif

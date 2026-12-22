@@ -1,0 +1,94 @@
+--- a/arch/arm/dts/sd-read.dts
++++ b/arch/arm/dts/sd-read.dts
+@@ -21,6 +21,7 @@
+ 		stride = <6400>;
+ 		format = "a8r8g8b8";
+ 		rot = <0>;
++		rot-out = <90>;
+ 		bootph-all;
+ 	};
+ 	xo: xo-clock {
+@@ -170,3 +171,83 @@
+ 		};
+ 	};
+ };
++
++/*
++ * Route B additions: I2C11 for the RT8555 backlight controller and the
++ * primary DWC3 controller in peripheral (fastboot gadget) mode.
++ */
++/ {
++	aliases {
++		i2c11 = &i2c11;
++	};
++
++	soc {
++		compatible = "simple-bus";
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++		geniqup_ac0000: geniqup@ac0000 {
++			compatible = "qcom,geni-se-qup";
++			reg = <0 0x00ac0000 0 0x6000>;
++			#address-cells = <2>;
++			#size-cells = <2>;
++			ranges;
++			clock-names = "m-ahb", "s-ahb";
++			clocks = <&gcc GCC_QUPV3_WRAP_1_M_AHB_CLK>,
++				 <&gcc GCC_QUPV3_WRAP_1_S_AHB_CLK>;
++			status = "okay";
++
++			i2c11: i2c@a8c000 {
++				compatible = "qcom,geni-i2c";
++				reg = <0 0x00a8c000 0 0x4000>;
++				clock-names = "se";
++				clocks = <&gcc GCC_QUPV3_WRAP1_S3_CLK>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				status = "okay";
++			};
++		};
++
++		usb_1_hsphy: phy@88e3000 {
++			compatible = "qcom,sm8250-usb-hs-phy",
++				     "qcom,usb-snps-hs-7nm-phy";
++			reg = <0 0x088e3000 0 0x400>;
++			#phy-cells = <0>;
++			resets = <&gcc GCC_QUSB2PHY_PRIM_BCR>;
++			status = "okay";
++		};
++
++		usb_1: usb@a6f8800 {
++			compatible = "qcom,sm8250-dwc3", "qcom,dwc3";
++			reg = <0 0x0a6f8800 0 0x400>;
++			#address-cells = <2>;
++			#size-cells = <2>;
++			ranges;
++			clocks = <&gcc GCC_CFG_NOC_USB3_PRIM_AXI_CLK>,
++				 <&gcc GCC_USB30_PRIM_MASTER_CLK>,
++				 <&gcc GCC_AGGRE_USB3_PRIM_AXI_CLK>,
++				 <&gcc GCC_USB30_PRIM_SLEEP_CLK>,
++				 <&gcc GCC_USB30_PRIM_MOCK_UTMI_CLK>,
++				 <&xo>;
++			clock-names = "cfg_noc", "core", "iface", "sleep",
++				      "mock_utmi", "xo";
++			resets = <&gcc GCC_USB30_PRIM_BCR>;
++			qcom,select-utmi-as-pipe-clk;
++			status = "okay";
++
++			usb_1_dwc3: usb@a600000 {
++				compatible = "snps,dwc3";
++				reg = <0 0x0a600000 0 0xcd00>;
++				phys = <&usb_1_hsphy>;
++				phy-names = "usb2-phy";
++				dr_mode = "peripheral";
++				maximum-speed = "high-speed";
++				snps,dis_u2_susphy_quirk;
++				snps,dis_enblslpm_quirk;
++				snps,dis-u1-entry-quirk;
++				snps,dis-u2-entry-quirk;
++				status = "okay";
++			};
++		};
++	};
++};

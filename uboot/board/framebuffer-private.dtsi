@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Framebuffer region transcribed from the owner runtime FDT; hardware facts, not vendor source code. */
+/*
+ * Physical framebuffer: 0x9c000000, 1600x2560x4 (stride 6400, size 0xfa0000).
+ * The stock bootloader reserves the full 0x2300000 window 0x9c000000..0x9e300000
+ * (cont-splash). simplefb uses the first 0xfa0000 for scanout and, when the
+ * 90/270-degree output rotation is active, places the 2560x1600 logical canvas
+ * in the second half of this same window (1 MiB aligned, no malloc).
+ */
+&framebuffer { reg = <0x0 0x9c000000 0 0x2300000>; };

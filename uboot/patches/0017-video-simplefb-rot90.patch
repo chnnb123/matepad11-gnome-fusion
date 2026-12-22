@@ -1,0 +1,295 @@
+--- a/drivers/video/simplefb.c
++++ b/drivers/video/simplefb.c
+@@ -8,9 +8,28 @@
+ #include <fdt_support.h>
+ #include <log.h>
+ #include <video.h>
++#include <cpu_func.h>
+ #include <asm/global_data.h>
+ #include <asm/system.h>
++#include <linux/kconfig.h>
++#include <linux/kernel.h>
+ #include <linux/sizes.h>
++#include <linux/string.h>
++
++/*
++ * DBY-W09 90-degree output rotation.
++ *
++ * The panel is a 1600x2560 portrait scanout, while the menu is drawn on a
++ * 2560x1600 logical canvas.  With CONFIG_VIDEO_COPY the uclass keeps the
++ * drawing buffer in plat->base (logical canvas) and a hardware copy in
++ * plat->copy_base; video_sync() copies/rotates logical pixels into the
++ * physical buffer.  Set DBY_ROT_OUT_FORCE to 90 or 270 to override the DTS
++ * "rot-out" property for bringing up a different rotation direction; 0 uses
++ * the DTS value.  Both directions are implemented in video-uclass.c.
++ */
++#ifndef DBY_ROT_OUT_FORCE
++#define DBY_ROT_OUT_FORCE 0
++#endif
+ 
+ static int simple_video_probe(struct udevice *dev)
+ {
+@@ -18,10 +37,12 @@
+ 	struct video_priv *uc_priv = dev_get_uclass_priv(dev);
+ 	ofnode node = dev_ofnode(dev);
+ 	const char *format;
+-	int ret;
++	int ret, bpp;
+ 	fdt_addr_t base;
+ 	fdt_size_t size;
+-	u32 width, height, stride, rot;
++	u32 width, height, stride = 0, rot = 0, rot_out = 0;
++	u64 phys_bytes = 0;
++	bool rotated = false;
+ 	struct ofnode_phandle_args args;
+ 
+ 	ret = dev_read_phandle_with_args(dev, "memory-region", NULL, 0, 0, &args);
+@@ -38,22 +59,6 @@
+ 	debug("%s: base=%llx, size=%llu\n",
+ 	      __func__, (unsigned long long)base, (unsigned long long)size);
+ 
+-	/*
+-	 * TODO is there some way to reserve the framebuffer
+-	 * region so it isn't clobbered?
+-	 */
+-	plat->base = base;
+-	plat->size = size;
+-
+-#ifdef CONFIG_ARM64
+-	/* The framebuffer buffer might not be mapped on some devices */
+-	if (plat->base % SZ_4K)
+-		log_warning("Framebuffer base %lx is not 4k aligned!\n", plat->base);
+-	mmu_map_region((phys_addr_t)plat->base, (phys_addr_t)ALIGN(plat->size, SZ_4K), false);
+-#endif
+-
+-	video_set_flush_dcache(dev, true);
+-
+ 	debug("%s: Query resolution...\n", __func__);
+ 
+ 	ret = ofnode_read_u32(node, "width", &width);
+@@ -62,19 +67,9 @@
+ 		log_err("%s: invalid width or height: %d\n", __func__, ret);
+ 		return ret ?: -EINVAL;
+ 	}
+-	ofnode_read_u32(node, "rot", &rot);
+-	uc_priv->rot = rot;
+-	uc_priv->xsize = width;
+-	uc_priv->ysize = height;
+-
+-	/* Optional - in most cases, auto-calculation works */
+-	ret = ofnode_read_u32(node, "stride", &stride);
+-	if (!ret || stride)
+-		uc_priv->line_length = stride;
++	ofnode_read_u32(node, "stride", &stride);
+ 
+ 	format = ofnode_read_string(node, "format");
+-	debug("%s: %dx%d@%s\n", __func__, uc_priv->xsize, uc_priv->ysize, format);
+-
+ 	if (!format) {
+ 		log_err("%s: please add required property \"format\"\n", __func__);
+ 		return -EINVAL;
+@@ -99,6 +94,87 @@
+ 		return -EINVAL;
+ 	}
+ 
++	/* The upstream "rot" property selects CONSOLE_ROTATION bitmap text;
++	 * we keep it 0 so CONSOLE_TRUETYPE stays enabled.
++	 */
++	ofnode_read_u32(node, "rot", &rot);
++	uc_priv->rot = rot;
++	ofnode_read_u32(node, "rot-out", &rot_out);
++#if DBY_ROT_OUT_FORCE
++	rot_out = DBY_ROT_OUT_FORCE;
++#endif
++
++	if (rot_out != 90 || rot || width != 1600 || height != 2560 ||
++	    stride != 6400 || base != 0x9c000000ULL || size != 0x2300000 ||
++	    uc_priv->bpix != VIDEO_BPP32 || !IS_ENABLED(CONFIG_VIDEO_COPY))
++		return -EINVAL;
++	bpp = VNBYTES(uc_priv->bpix);
++	if (IS_ENABLED(CONFIG_VIDEO_COPY) && uc_priv->bpix == VIDEO_BPP32 &&
++	    stride && (rot_out == 90 || rot_out == 270)) {
++		u64 window_start = base;
++		u64 window_end = base + size;
++		u32 lw = height;	/* logical width  = physical height = 2560 */
++		u32 lh = width;		/* logical height = physical width  = 1600 */
++		u64 log_bytes = (u64)lw * lh * bpp;
++		u64 canvas;
++
++		phys_bytes = (u64)stride * height;
++		/* Place the logical canvas in the second half of the reserved
++		 * window, 1 MiB aligned, never overlapping the physical fb and
++		 * never allocated from the heap.
++		 */
++		canvas = ALIGN(window_start + size / 2, SZ_1M);
++		if (canvas < window_start + phys_bytes)
++			canvas = ALIGN(window_start + phys_bytes, SZ_1M);
++
++		if (phys_bytes <= size && canvas >= window_start &&
++		    canvas + log_bytes <= window_end) {
++			rotated = true;
++			plat->base = canvas;
++			plat->size = log_bytes;
++			plat->copy_base = base;
++			plat->copy_rot = rot_out;
++			plat->copy_stride = stride;
++			uc_priv->xsize = lw;
++			uc_priv->ysize = lh;
++			uc_priv->line_length = lw * bpp;
++		} else {
++			log_warning("simplefb: window 0x%llx+0x%llx too small for rotated canvas; rejecting framebuffer\n",
++				    (unsigned long long)window_start,
++				    (unsigned long long)size);
++		}
++	}
++
++	if (!rotated)
++		return -ERANGE;
++
++	debug("%s: %dx%d stride %d format %s rotated=%d (%u)\n", __func__,
++	      uc_priv->xsize, uc_priv->ysize, uc_priv->line_length, format,
++	      rotated, rotated ? plat->copy_rot : 0);
++
++#ifdef CONFIG_ARM64
++	/* The framebuffer buffer might not be mapped on some devices */
++	if (base % SZ_4K)
++		log_warning("Framebuffer base %llx is not 4k aligned!\n",
++			    (unsigned long long)base);
++	mmu_map_region((phys_addr_t)base, (phys_addr_t)ALIGN(size, SZ_4K), false);
++#endif
++
++	video_set_flush_dcache(dev, true);
++
++	if (rotated) {
++		/* The panel is already scanning this buffer: clear the whole
++		 * physical framebuffer and flush dcache so no previous image
++		 * survives under the new logical canvas.
++		 */
++		ulong start = (ulong)base;
++		ulong stop = ALIGN(start + (ulong)phys_bytes, 64);
++
++		memset((void *)base, 0, phys_bytes);
++		if (!CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
++			flush_dcache_range(start, stop);
++	}
++
+ 	return 0;
+ }
+ 
+--- a/drivers/video/video-uclass.c
++++ b/drivers/video/video-uclass.c
+@@ -445,6 +445,29 @@
+ 	if (!priv->flush_dcache)
+ 		return;
+ 
++	/* A rotated hardware copy is a whole-buffer transpose: the logical
++	 * damage rectangle does not describe physical rows/stride, so flush
++	 * the complete physical buffer (its byte size equals priv->fb_size).
++	 */
++	if (use_copy && priv->copy_fb) {
++		struct video_uc_plat *plat = dev_get_uclass_plat(vid);
++
++		if (plat->copy_rot == 90 && IS_ENABLED(CONFIG_VIDEO_DAMAGE)) {
++			int first = max(0, (int)priv->damage.xstart);
++			int last = min((int)priv->xsize, (int)priv->damage.xend);
++
++			if (last > first && priv->damage.yend > priv->damage.ystart)
++				flush_dcache_range(fb + (ulong)first * plat->copy_stride,
++						   fb + (ulong)last * plat->copy_stride);
++			return;
++		}
++		if (plat->copy_rot == 90 || plat->copy_rot == 270) {
++			flush_dcache_range(fb, ALIGN(fb + priv->fb_size,
++						     cacheline_size));
++			return;
++		}
++	}
++
+ 	if (!IS_ENABLED(CONFIG_VIDEO_DAMAGE)) {
+ 		flush_dcache_range(fb, ALIGN(fb + priv->fb_size,
+ 					     cacheline_size));
+@@ -472,9 +495,66 @@
+ static void video_flush_copy(struct udevice *vid)
+ {
+ 	struct video_priv *priv = dev_get_uclass_priv(vid);
++	struct video_uc_plat *plat = dev_get_uclass_plat(vid);
++	u8 *src, *dst;
++	int x, y;
+ 
+ 	if (!priv->copy_fb)
+ 		return;
++
++	/*
++	 * Output-side 90/270 degree rotation.
++	 * The logical canvas is priv->fb (xsize=2560, ysize=1600, stride
++	 * priv->line_length=10240).  The hardware framebuffer is
++	 * priv->copy_fb with plat->copy_stride=6400 and 2560 physical rows.
++	 *
++	 * 90 degrees:  logical (x, y) -> physical (row = x, col = ysize-1-y)
++	 * 270 degrees: logical (x, y) -> physical (row = xsize-1-x, col = y)
++	 *
++	 * The outer loop walks logical x (i.e. the physical row), so writes to
++	 * the destination are contiguous; the source is read along its row
++	 * stride.  Full-frame copy avoids stale pixels when the menu is
++	 * redrawn; only the untouched logical buffer is read, no heap is used.
++	 */
++	if (IS_ENABLED(CONFIG_VIDEO_COPY) && priv->bpix == VIDEO_BPP32 &&
++	    plat->copy_stride && priv->xsize && priv->ysize &&
++	    (plat->copy_rot == 90 || plat->copy_rot == 270)) {
++		src = (u8 *)priv->fb;
++		dst = (u8 *)priv->copy_fb;
++		if (plat->copy_rot == 90) {
++			int x0 = 0, y0 = 0, x1 = priv->xsize, y1 = priv->ysize;
++
++			if (IS_ENABLED(CONFIG_VIDEO_DAMAGE)) {
++				x0 = max(0, (int)priv->damage.xstart);
++				y0 = max(0, (int)priv->damage.ystart);
++				x1 = min(x1, (int)priv->damage.xend);
++				y1 = min(y1, (int)priv->damage.yend);
++			}
++			if (x0 >= x1 || y0 >= y1)
++				return;
++			for (x = x0; x < x1; x++) {
++				u32 *d = (u32 *)(dst + (ulong)x * plat->copy_stride);
++
++				for (y = y1 - 1; y >= y0; y--)
++					d[priv->ysize - 1 - y] = *(const u32 *)(src +
++						(ulong)y * priv->line_length + (ulong)x * 4);
++			}
++		} else {
++			for (x = 0; x < priv->xsize; x++) {
++				u32 *drow = (u32 *)(dst +
++					(ulong)(priv->xsize - 1 - x) * plat->copy_stride);
++
++				for (y = 0; y < priv->ysize; y++) {
++					u32 px = *(const u32 *)(src +
++						(ulong)y * priv->line_length +
++						(ulong)x * 4);
++
++					*drow++ = px;
++				}
++			}
++		}
++		return;
++	}
+ 
+ 	if (priv->damage.xend && priv->damage.yend) {
+ 		int lstart = priv->damage.xstart * VNBYTES(priv->bpix);
+--- a/include/video.h
++++ b/include/video.h
+@@ -37,6 +37,15 @@
+ 	ulong copy_base;
+ 	ulong copy_size;
+ 	bool hide_logo;
++	/*
++	 * Output-side rotation performed while copying the logical framebuffer
++	 * (base) into the hardware framebuffer (copy_base):
++	 * 0 = no rotation, 90 = logical (x,y) -> physical (row=x, col=ys-1-y),
++	 * 270 = logical (x,y) -> physical (row=xs-1-x, col=y).
++	 * copy_stride is the physical framebuffer line length in bytes.
++	 */
++	u32 copy_rot;
++	u32 copy_stride;
+ };
+ 
+ enum video_polarity {
